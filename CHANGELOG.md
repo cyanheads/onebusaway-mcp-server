@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.0](changelog/0.6.x/0.6.0.md) — 2026-12-14 · ⚠️ Breaking · 🛡️ Security
+
+Page stop and route searches, agency routes and vehicles. Check cancellations, departures and location reports separately from predictions.
+
 ## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-14 · ⚠️ Breaking
 
 Route timetables now show trip summaries in departure order within each direction. Set includeStopTimes to true for full stop sequences.
