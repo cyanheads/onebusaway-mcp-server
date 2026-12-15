@@ -33,7 +33,24 @@ export function formatEpoch(
             minute: '2-digit',
             hourCycle: 'h23',
           };
-  return `${new Intl.DateTimeFormat('en-US', { ...options, timeZone: timezone }).format(ms)} ${timezone}`;
+  try {
+    return `${new Intl.DateTimeFormat('en-US', { ...options, timeZone: timezone }).format(ms)} ${timezone}`;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    // Callers append the exact epoch even if Intl can't render this zone or instant.
+    return `Local time unavailable in ${timezone}`;
+  }
+}
+
+/** GTFS hours keep running past midnight on the same service day. */
+export function fmtTimeSec(secs: number): string {
+  const hours = Math.floor(secs / 3600)
+    .toString()
+    .padStart(2, '0');
+  const minutes = Math.floor((secs % 3600) / 60)
+    .toString()
+    .padStart(2, '0');
+  return `${hours}:${minutes}`;
 }
 
 /**

@@ -145,6 +145,9 @@ describe('ID-lookup null resp.data → NotFound with reason + recovery hint (#22
     h.methods.tripDetails.retrieve.mockResolvedValue(null);
     const err = await caught(getOneBusAwayService().getTrip({ tripId: 'bad_trip' }, ctx));
     expectNotFoundWithHint(err, 'trip_not_found', 'bad_trip', /onebusaway_get_arrivals/);
+    expect(err.data).toMatchObject({
+      recovery: { hint: expect.stringContaining('includeStopTimes') },
+    });
   });
 
   it('getVehicles: SDK resolves null → agency_not_found', async () => {

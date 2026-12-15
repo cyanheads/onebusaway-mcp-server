@@ -344,6 +344,23 @@ describe('searchRoutes input validation', () => {
 // ---- getRoute ----
 
 describe('getRoute input validation', () => {
+  it('rejects encoded IDs before dispatch and names the offending argument', async () => {
+    const result = await runToolContract(getRoute, { routeId: '1_%31%30%30%32%32%35' });
+    expect(getOneBusAwayService).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    const guidance = expect.stringContaining(
+      'routeId: Use a nonempty raw OneBusAway ID from discovery',
+    );
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.InvalidParams,
+        message: guidance,
+        data: { reason: 'invalid_arguments', recovery: { hint: guidance } },
+      },
+    });
+    expect(result.content).toMatchObject([{ type: 'text', text: guidance }]);
+  });
+
   it('rejects empty routeId', () => {
     expect(() => getRoute.input.parse({ routeId: '' })).toThrow();
   });
@@ -668,6 +685,17 @@ describe('getScheduleForStop input validation', () => {
 // ---- getScheduleForRoute ----
 
 describe('getScheduleForRoute input validation', () => {
+  it('defaults to summaries and rejects ambiguous stop time requests', async () => {
+    expect(wireProperty(getScheduleForRoute.input, 'includeStopTimes')).toMatchObject({
+      type: 'boolean',
+      default: false,
+    });
+    await expectSchemaRejection(getScheduleForRoute, {
+      routeId: '1_100225',
+      includeStopTimes: 'sometimes',
+    });
+  });
+
   it('rejects empty routeId', () => {
     expect(() => getScheduleForRoute.input.parse({ routeId: '' })).toThrow();
   });

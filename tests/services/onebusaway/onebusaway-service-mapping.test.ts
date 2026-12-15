@@ -699,6 +699,73 @@ describe('getArrivals mapping, sparse payload', () => {
 // ---- Trip ----
 
 describe('getTrip mapping', () => {
+  it.each(['requested', 'other', null])(
+    'keeps requested trip metadata with active trip %s',
+    async (activeTripId) => {
+      h.methods.tripDetails.retrieve.mockResolvedValueOnce({
+        data: {
+          entry: { serviceDate: 0, status: { activeTripId, serviceDate: 86_400_000 } },
+          references: {
+            trips: [
+              { id: 'other', routeId: 'route-b', routeShortName: 'B' },
+              { id: 'requested', routeId: 'route-a', routeShortName: 'A' },
+            ],
+            routes: [],
+            stops: [],
+          },
+        },
+      });
+      const result = await runToolContract(getTrip, {
+        tripId: 'requested',
+        serviceDateMs: 123,
+        includeSchedule: false,
+      });
+      expect(result.structuredContent).toMatchObject({
+        tripId: 'requested',
+        routeShortName: 'A',
+        schedule: null,
+        status: { activeTripId },
+        routeId: 'route-a',
+        serviceDateMs: 0,
+      });
+      expect(result.content).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ text: expect.stringContaining('**Route ID:** route-a') }),
+          expect.objectContaining({
+            text: expect.stringContaining('**Service date (Unix ms):** 0'),
+          }),
+        ]),
+      );
+      expect(h.methods.tripDetails.retrieve).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps missing trip references and service dates unknown even with vehicle status', async () => {
+    h.methods.tripDetails.retrieve.mockResolvedValueOnce({
+      data: {
+        entry: {
+          status: { activeTripId: 'other', serviceDate: 12 },
+          schedule: { stopTimes: [{ stopId: 's' }] },
+        },
+      },
+    });
+    const result = await runToolContract(getTrip, { tripId: 't', serviceDateMs: 45 });
+    expect(result.structuredContent).toMatchObject({
+      routeId: null,
+      serviceDateMs: null,
+      schedule: [{ stopId: 's' }],
+      status: { activeTripId: 'other' },
+    });
+    expect(result.content).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ text: expect.stringContaining('**Route ID:** unknown') }),
+        expect.objectContaining({
+          text: expect.stringContaining('**Service date (Unix ms):** unknown'),
+        }),
+      ]),
+    );
+  });
+
   it.each([
     [{ activeTripId: '1_trip', blockTripSequence: 0 }, '1_trip', 0],
     [{ activeTripId: '1_other', blockTripSequence: 2 }, '1_other', 2],
@@ -777,6 +844,8 @@ describe('getTrip mapping', () => {
       tripId: '1_trip',
       timezone: 'UTC',
       routeShortName: '5',
+      routeId: '1_100229',
+      serviceDateMs: null,
       tripHeadsign: 'Shoreline',
       blockId: '1_block',
       status: {
@@ -828,6 +897,8 @@ describe('getTrip mapping', () => {
       tripId: '1_trip',
       timezone: 'UTC',
       routeShortName: '',
+      routeId: null,
+      serviceDateMs: null,
       tripHeadsign: '',
       blockId: null,
       status: {
@@ -1135,6 +1206,301 @@ describe('getVehicles mapping', () => {
 
 // ---- Schedules ----
 
+describe.each([false, true])('route timetable (legacy=%s)', (legacy) => {
+  const row = (tripId: string, ...seconds: number[]) => ({
+    tripId,
+    stopTimes: seconds.map((departureTime, i) => ({
+      stopId: `s${i}`,
+      arrivalTime: departureTime - 1,
+      departureTime,
+    })),
+  });
+  const group = (
+    directionId: string | undefined,
+    ...tripsWithStopTimes: ReturnType<typeof row>[]
+  ) => ({
+    directionId,
+    tripHeadsigns: ['Shared'],
+    tripsWithStopTimes,
+  });
+  const timetable = {
+    data: {
+      entry: {
+        routeId: 'r',
+        scheduleDate: 0,
+        ...(legacy && {
+          trips: ['late', 'opposite', 'tieA', 'tieB', 'empty', 'unknownB', 'early', 'unknownA'].map(
+            (id) => ({ id }),
+          ),
+        }),
+        stopTripGroupings: [
+          group('1', row('empty'), row('late', 90000, 91000, 92000)),
+          group('0', row('opposite', 2, 91000, 91500)),
+          group('1', row('tieB', 4500), row('tieA', 4500)),
+          group(undefined, row('unknownB', 8), row('unknownA', 3)),
+          group('', row('early', 7, 91000, 93000)),
+        ],
+      },
+      references: {
+        stops: [
+          { id: 's0', name: 'First' },
+          { id: 's2', name: 'Last' },
+        ],
+        trips: [
+          { id: 'early', directionId: '1', tripHeadsign: 'Ref', serviceId: 'wk' },
+          { id: 'late', directionId: '0' },
+          { id: 'extra', directionId: '1' },
+        ],
+      },
+    },
+  };
+
+  it.each([false, true])(
+    'orders before selection and projection (full=%s)',
+    async (includeStopTimes) => {
+      h.methods.scheduleForRoute.retrieve.mockResolvedValue(timetable);
+      const ties = legacy ? ['tieA', 'tieB'] : ['tieB', 'tieA'];
+      for (const { selectors, expected } of [
+        {
+          selectors: {},
+          expected: ['early', ...ties, 'late', 'empty', 'opposite', 'unknownB', 'unknownA'],
+        },
+        {
+          selectors: { departureFromSec: 91000, departureBeforeSec: 91001 },
+          expected: ['early', 'late', 'opposite'],
+        },
+        {
+          selectors: { departureBeforeSec: 8 },
+          expected: ['early', 'opposite', 'unknownA'],
+        },
+        { selectors: { tripId: 'early' }, expected: ['early'] },
+        { selectors: { tripId: 'extra' }, expected: [] },
+      ]) {
+        const result = await runToolContract(getScheduleForRoute, {
+          routeId: 'r',
+          includeStopTimes,
+          ...selectors,
+        });
+        expect(result.isError).toBeFalsy();
+        const { trips, selection } = getScheduleForRoute.output.parse(result.structuredContent);
+        expect(trips.map((trip) => trip.tripId)).toEqual(expected);
+        const text = result.content
+          .filter((block) => block.type === 'text')
+          .map((block) => block.text)
+          .join('\n');
+        expect([...text.matchAll(/### Trip (\w+)/g)].map((match) => match[1])).toEqual(expected);
+        if (Object.keys(selectors).length) {
+          expect(selection).toEqual({ ...selectors, total: 8, returned: expected.length });
+          expect(text).toContain(`total: 8 | returned: ${expected.length}`);
+        } else expect(selection).toBeUndefined();
+        if (expected.length === 0) {
+          expect(text).toContain('No trips matched');
+          expect(result.structuredContent).toMatchObject({
+            notice: expect.stringContaining('No trips matched'),
+          });
+        } else if (includeStopTimes) {
+          expect(trips[0]).toMatchObject({
+            stops: [{ stopId: 's0' }, { stopId: 's1' }, { stopId: 's2' }],
+          });
+          expect(text).toContain('s1 (s1)');
+        } else {
+          expect(trips[0]).toEqual({
+            tripId: 'early',
+            tripHeadsign: 'Ref',
+            serviceId: 'wk',
+            stopCount: 3,
+            firstStop: { stopId: 's0', stopName: 'First', departureTime: 7 },
+            lastStop: { stopId: 's2', stopName: 'Last', arrivalTime: 92999 },
+          });
+          expect(text).toContain('First (s0) at 00:00 [7s]');
+          expect(text).toContain('Last (s2) at 25:49 [92999s]');
+          expect(text).toContain('3 stops');
+          expect(text).not.toContain('s1 (s1)');
+        }
+      }
+    },
+  );
+
+  it('groups numeric zero with string and referenced zero before sorting', async () => {
+    h.methods.scheduleForRoute.retrieve.mockResolvedValueOnce({
+      data: {
+        entry: {
+          routeId: 'r',
+          scheduleDate: 0,
+          ...(legacy && { trips: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }),
+          stopTripGroupings: [
+            { directionId: 0, tripsWithStopTimes: [row('a', 90000)] },
+            group('0', row('b', 7)),
+            group(undefined, row('c', 0)),
+          ],
+        },
+        references: { trips: [{ id: 'c', directionId: 0 }] },
+      },
+    });
+    const result = await runToolContract(getScheduleForRoute, { routeId: 'r' });
+    expect(result.structuredContent).toMatchObject({
+      trips: [{ tripId: 'c' }, { tripId: 'b' }, { tripId: 'a' }],
+    });
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringMatching(/### Trip c .*### Trip b .*### Trip a /s),
+    });
+  });
+
+  it.each([false, true])(
+    'preserves sparse clocks and reports uncertain windows (full=%s)',
+    async (includeStopTimes) => {
+      const tripsWithStopTimes = [
+        { tripId: 'a', stopTimes: [{ stopId: 's', departureTime: null, arrivalTime: 0 }] },
+        { tripId: 'b', stopTimes: [{ stopId: 's', departureTime: 0 }] },
+        { tripId: 'c' },
+        row('empty'),
+        { tripId: 'd', stopTimes: [{ stopId: 's' }, ...row('d', 1).stopTimes] },
+      ];
+      h.methods.scheduleForRoute.retrieve.mockResolvedValue({
+        data: {
+          entry: {
+            routeId: 'r',
+            scheduleDate: 0,
+            ...(legacy && { trips: tripsWithStopTimes.map(({ tripId }) => ({ id: tripId })) }),
+            stopTripGroupings: [{ directionId: '0', tripsWithStopTimes }],
+          },
+        },
+      });
+      const args = { routeId: 'r', includeStopTimes };
+      const result = await runToolContract(getScheduleForRoute, args);
+      const { trips } = getScheduleForRoute.output.parse(result.structuredContent);
+      expect(trips.map((trip) => trip.tripId)).toEqual(['b', 'a', 'c', 'empty', 'd']);
+      expect(trips[0]).toMatchObject(
+        includeStopTimes
+          ? { stops: [{ departureTime: 0, arrivalTime: null }] }
+          : { firstStop: { departureTime: 0 }, lastStop: { arrivalTime: null } },
+      );
+      const lines = result.content.flatMap((b) => (b.type === 'text' ? b.text.split('\n') : []));
+      expect(lines).toContain(
+        includeStopTimes
+          ? '- unknown s (s) dep 00:00 [0s]'
+          : 'Departs s (s) at 00:00 [0s], arrives s (s) at unknown — 1 stop',
+      );
+      expect(lines).toContain(
+        includeStopTimes
+          ? '- 00:00 [0s] s (s) dep unknown'
+          : 'Departs s (s) at unknown, arrives s (s) at 00:00 [0s] — 1 stop',
+      );
+      const window = await runToolContract(getScheduleForRoute, { ...args, departureBeforeSec: 2 });
+      const notice =
+        'Departure times unavailable for trips: a, c. Their match against this window is unknown.';
+      expect(window.structuredContent).toMatchObject({
+        selection: { total: 5, returned: 2 },
+        trips: [{ tripId: 'b' }, { tripId: 'd' }],
+        notice,
+      });
+      expect(window.content).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining(notice) }),
+      );
+      const none = await runToolContract(getScheduleForRoute, { ...args, departureFromSec: 2 });
+      expect(none.structuredContent).toMatchObject({
+        trips: [],
+        notice:
+          'Departure times unavailable for trips: a, c, d. Their match against this window is unknown.',
+      });
+    },
+  );
+
+  it('sorts all directions before unknowns, retaining source order on ties', async () => {
+    h.methods.scheduleForRoute.retrieve.mockResolvedValueOnce(timetable);
+    const result = await svc().getScheduleForRoute({ routeId: 'r' }, ctx);
+    expect(result.trips.map((trip) => trip.tripId)).toEqual([
+      'early',
+      ...(legacy ? ['tieA', 'tieB'] : ['tieB', 'tieA']),
+      'late',
+      'empty',
+      'opposite',
+      'unknownB',
+      'unknownA',
+    ]);
+  });
+
+  it('distinguishes missing and empty sequences and projects both ends of a single stop', async () => {
+    h.methods.scheduleForRoute.retrieve.mockResolvedValue({
+      data: {
+        entry: {
+          routeId: 'r',
+          scheduleDate: 0,
+          ...(legacy && { trips: [{ id: 'missing' }, { id: 'empty' }, { id: 'one' }] }),
+          stopTripGroupings: [
+            {
+              tripsWithStopTimes: [
+                ...(!legacy ? [{ tripId: 'missing' }] : []),
+                row('empty'),
+                row('one', 90001),
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const summary = await runToolContract(getScheduleForRoute, { routeId: 'r' });
+    expect(summary.structuredContent).toMatchObject({
+      trips: [
+        { tripId: 'missing', stopCount: null, firstStop: null, lastStop: null },
+        { tripId: 'empty', stopCount: 0, firstStop: null, lastStop: null },
+        {
+          tripId: 'one',
+          stopCount: 1,
+          firstStop: { stopName: 's0', stopId: 's0', departureTime: 90001 },
+          lastStop: { stopName: 's0', stopId: 's0', arrivalTime: 90000 },
+        },
+      ],
+    });
+    const text = summary.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n');
+    for (const fragment of [
+      'Stop count unknown',
+      '0 stops',
+      's0 (s0) at 25:00 [90001s]',
+      's0 (s0) at 25:00 [90000s]',
+    ])
+      expect(text).toContain(fragment);
+    const full = await runToolContract(getScheduleForRoute, {
+      routeId: 'r',
+      includeStopTimes: true,
+    });
+    expect(full.structuredContent).toMatchObject({
+      trips: [{ stops: [] }, { stops: [] }, { stops: [{ departureTime: 90001 }] }],
+      notice: expect.stringContaining('unavailable for trips: missing'),
+    });
+    expect(full.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('unavailable for trips: missing') }),
+    );
+  });
+
+  it('keeps original stops and metadata for a middle-stop match across groupings', async () => {
+    h.methods.scheduleForRoute.retrieve.mockResolvedValueOnce(timetable);
+    const result = await svc().getScheduleForRoute(
+      { routeId: 'r', departureFromSec: 91000, departureBeforeSec: 91001 },
+      ctx,
+    );
+    expect(result.selection).toEqual({
+      departureFromSec: 91000,
+      departureBeforeSec: 91001,
+      total: 8,
+      returned: 3,
+    });
+    expect(result.trips.find((trip) => trip.tripId === 'early')).toEqual({
+      tripId: 'early',
+      tripHeadsign: 'Ref',
+      serviceId: 'wk',
+      stops: [
+        { stopId: 's0', stopName: 'First', arrivalTime: 6, departureTime: 7 },
+        { stopId: 's1', stopName: 's1', arrivalTime: 90999, departureTime: 91000 },
+        { stopId: 's2', stopName: 'Last', arrivalTime: 92999, departureTime: 93000 },
+      ],
+    });
+  });
+});
+
 describe('schedule mapping, sparse payloads', () => {
   it('falls back field by field from empty references to legacy and grouping metadata', async () => {
     h.methods.scheduleForRoute.retrieve.mockResolvedValueOnce({
@@ -1302,10 +1668,16 @@ describe('schedule mapping, sparse payloads', () => {
           },
         },
       });
-      const result = await runToolContract(getScheduleForRoute, { routeId: 'r', ...selectors });
+      const result = await runToolContract(getScheduleForRoute, {
+        routeId: 'r',
+        includeStopTimes: true,
+        ...selectors,
+      });
       expect(result.isError).toBeFalsy();
       const output = getScheduleForRoute.output.parse(result.structuredContent);
       expect(output.trips.map((trip) => trip.tripId)).toEqual(ids);
+      if (output.trips[0] && !('stops' in output.trips[0]))
+        throw new Error('Expected full stop times');
       if (ids.includes('a')) expect(output.trips[0]?.stops).toHaveLength(2);
       if (selectors.tripId === '   ') expect(output.selection).toBeUndefined();
       else expect(output.selection).toEqual({ ...selectors, total: 3, returned: ids.length });
@@ -1398,6 +1770,7 @@ describe('schedule mapping, sparse payloads', () => {
     });
     const result = await runToolContract(getScheduleForRoute, {
       routeId: 'r',
+      includeStopTimes: true,
       departureFromSec: 90000,
       departureBeforeSec: 90002,
     } as never);
@@ -1546,7 +1919,10 @@ describe('schedule mapping, sparse payloads', () => {
           },
         },
       });
-      const result = await runToolContract(getScheduleForRoute, { routeId: 'r' });
+      const result = await runToolContract(getScheduleForRoute, {
+        routeId: 'r',
+        includeStopTimes: true,
+      });
       expect(result.isError).toBeFalsy();
       const output = getScheduleForRoute.output.parse(result.structuredContent);
       expect(output.routeShortName).toBe('Referenced route');
@@ -1713,7 +2089,7 @@ describe('schedule mapping, sparse payloads', () => {
     const result = await svc().getScheduleForRoute({ routeId: '1_100229' }, ctx);
     expect(result.routeShortName).toBe('1_100229');
     expect(result.trips).toEqual([
-      { tripId: '1_t', tripHeadsign: '', serviceId: 'sat', stops: [] },
+      { tripId: '1_t', tripHeadsign: '', serviceId: 'sat', stops: [], stopTimesUnavailable: true },
     ]);
   });
 });
@@ -1777,6 +2153,98 @@ describe('getAlert mapping', () => {
 // ---- Block ----
 
 describe('getBlock mapping', () => {
+  it('joins each configuration by trip and stop ID without extra lookups', async () => {
+    const trip = (tripId: string) => ({
+      tripId,
+      distanceAlongBlock: 0,
+      accumulatedSlackTime: 0,
+      blockStopTimes: ['south', 'north', 'missing'].map((stopId) => ({
+        stopTime: {
+          stopId,
+          arrivalTime: 90_000,
+          departureTime: 90_001,
+          pickupType: 0,
+          dropOffType: 2,
+        },
+      })),
+    });
+    h.methods.block.retrieve.mockResolvedValueOnce({
+      data: {
+        entry: {
+          id: 'b',
+          configurations: [
+            { activeServiceIds: ['first'], trips: [trip('a'), trip('missing')] },
+            { activeServiceIds: ['second'], trips: [trip('b'), trip('c'), trip('blank')] },
+          ],
+        },
+        references: {
+          trips: [
+            { id: 'b', routeId: 'r2', tripHeadsign: 'West', routeShortName: ' ' },
+            { id: 'a', routeId: 'r1', tripHeadsign: 'East', routeShortName: '45' },
+            { id: 'c', routeId: 'r3', tripHeadsign: '', routeShortName: '' },
+            { id: 'blank', routeId: ' ', tripHeadsign: ' ' },
+          ],
+          routes: [
+            { id: 'r3', shortName: '', nullSafeShortName: 'Link' },
+            { id: 'r2', shortName: '44', nullSafeShortName: 'fallback' },
+            { id: 'r1', shortName: 'other' },
+          ],
+          stops: [
+            { id: 'north', name: ' ' },
+            { id: 'south', name: 'South Station' },
+          ],
+        },
+      },
+    });
+    const result = await runToolContract(getBlock, { blockId: 'b' });
+    const output = getBlock.output.parse(result.structuredContent);
+    expect(output.trips.map((t) => t.tripId)).toEqual(['a', 'missing']);
+    expect(output.alternateConfigurations[0]?.trips.map((t) => t.tripId)).toEqual([
+      'b',
+      'c',
+      'blank',
+    ]);
+    const unresolved = { routeId: null, routeShortName: null, tripHeadsign: null };
+    expect(output.trips).toMatchObject([
+      { routeId: 'r1', routeShortName: '45', tripHeadsign: 'East' },
+      unresolved,
+    ]);
+    expect(output.alternateConfigurations[0]?.trips).toMatchObject([
+      { routeId: 'r2', routeShortName: '44', tripHeadsign: 'West' },
+      { routeId: 'r3', routeShortName: 'Link', tripHeadsign: null },
+      unresolved,
+    ]);
+    for (const slot of [output, ...output.alternateConfigurations]) {
+      for (const row of slot.trips) {
+        expect(row.blockStopTimes).toMatchObject([
+          { stopId: 'south', stopName: 'South Station', pickupType: 0, dropOffType: 2 },
+          { stopId: 'north', stopName: null },
+          { stopId: 'missing', stopName: null },
+        ]);
+      }
+    }
+    const text = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n');
+    for (const value of [
+      'r1',
+      'r2',
+      'r3',
+      '45',
+      '44',
+      'Link',
+      'East',
+      'West',
+      'South Station',
+      'unknown',
+      '90001',
+    ])
+      expect(text).toContain(value);
+    expect(h.methods.block.retrieve).toHaveBeenCalledTimes(1);
+    expect(h.methods.tripDetails.retrieve).not.toHaveBeenCalled();
+  });
+
   it.each([
     { selector: { tripId: 'same' }, returned: 2, perSlot: [0, 1, 1] },
     { selector: { tripId: 'missing' }, returned: 0, perSlot: [0, 0, 0] },
@@ -1975,11 +2443,15 @@ describe('getBlock mapping', () => {
           tripId: '1_trip',
           distanceAlongBlock: 0,
           accumulatedSlackTime: 120,
+          routeId: null,
+          routeShortName: null,
+          tripHeadsign: null,
           blockStopTimes: [
             {
               arrivalTime: 36000,
               departureTime: 36060,
               stopId: '1_570',
+              stopName: null,
               pickupType: 1,
               dropOffType: 0,
             },
@@ -2015,7 +2487,7 @@ describe('getBlock mapping', () => {
     const block = await svc().getBlock('1_block', ctx);
     expect(block.inactiveServiceIds).toEqual([]);
     expect(block.trips[0]?.blockStopTimes).toEqual([
-      { arrivalTime: 1, departureTime: 2, stopId: '1_570' },
+      { arrivalTime: 1, departureTime: 2, stopId: '1_570', stopName: null },
     ]);
   });
 

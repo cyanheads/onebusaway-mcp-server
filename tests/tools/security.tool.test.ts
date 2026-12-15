@@ -331,6 +331,8 @@ describe('getTrip security', () => {
   it('format output does not contain API key', () => {
     const result = {
       tripId: 'trip_abc',
+      routeId: '1_100259',
+      serviceDateMs: null,
       timezone: 'UTC',
       routeShortName: '44',
       tripHeadsign: 'Downtown Seattle',

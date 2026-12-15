@@ -5,7 +5,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { listOrNone } from '@/mcp-server/tools/format-helpers.js';
+import { fmtTimeSec, listOrNone } from '@/mcp-server/tools/format-helpers.js';
 import {
   checkTripSelectors,
   renderSelection,
@@ -15,17 +15,6 @@ import {
 } from '@/mcp-server/tools/schedule-selection.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
-
-/** Format seconds-from-midnight (GTFS) as HH:MM. */
-function fmtSec(secs: number): string {
-  const h = Math.floor(secs / 3600)
-    .toString()
-    .padStart(2, '0');
-  const m = Math.floor((secs % 3600) / 60)
-    .toString()
-    .padStart(2, '0');
-  return `${h}:${m}`;
-}
 
 const blockConfiguration = z.object({
   activeServiceIds: z
@@ -39,6 +28,18 @@ const blockConfiguration = z.object({
       z
         .object({
           tripId: z.string().describe('Trip ID for follow-up onebusaway_get_trip calls.'),
+          routeId: z
+            .string()
+            .nullable()
+            .describe('Route ID from this trip’s reference, or null when unavailable.'),
+          routeShortName: z
+            .string()
+            .nullable()
+            .describe('Short name from the trip or its route, or null when unavailable.'),
+          tripHeadsign: z
+            .string()
+            .nullable()
+            .describe('Destination sign from this trip’s reference, or null when unavailable.'),
           distanceAlongBlock: z
             .number()
             .describe(
@@ -52,6 +53,10 @@ const blockConfiguration = z.object({
               z
                 .object({
                   stopId: z.string().describe('Stop ID.'),
+                  stopName: z
+                    .string()
+                    .nullable()
+                    .describe('Referenced stop name, or null when unavailable.'),
                   arrivalTime: z.number().describe('Arrival in GTFS seconds from midnight.'),
                   departureTime: z.number().describe('Departure in GTFS seconds from midnight.'),
                   pickupType: z
@@ -210,9 +215,12 @@ export const getBlock = tool('onebusaway_get_block', {
       for (const [i, t] of configuration.trips.entries()) {
         const first = t.blockStopTimes[0];
         const last = t.blockStopTimes[t.blockStopTimes.length - 1];
-        const startTime = first ? fmtSec(first.departureTime) : 'N/A';
-        const endTime = last ? fmtSec(last.arrivalTime) : 'N/A';
+        const startTime = first ? fmtTimeSec(first.departureTime) : 'N/A';
+        const endTime = last ? fmtTimeSec(last.arrivalTime) : 'N/A';
         lines.push(`\n### Trip ${i + 1}: ${t.tripId}`);
+        lines.push(
+          `**Route:** ${t.routeShortName ?? 'unknown'} | **Route ID:** ${t.routeId ?? 'unknown'} | **Headsign:** ${t.tripHeadsign ?? 'unknown'}`,
+        );
         lines.push(`**Starts:** ${startTime} | **Ends:** ${endTime}`);
         lines.push(
           `**Stops:** ${t.blockStopTimes.length} | **Distance (distanceAlongBlock):** ${t.distanceAlongBlock}m from block start`,
@@ -222,7 +230,7 @@ export const getBlock = tool('onebusaway_get_block', {
           const pickup = bst.pickupType != null ? ` pickup:${bst.pickupType}` : '';
           const dropoff = bst.dropOffType != null ? ` dropoff:${bst.dropOffType}` : '';
           lines.push(
-            `- stopId:${bst.stopId} arr ${fmtSec(bst.arrivalTime)} [arrivalTime:${bst.arrivalTime}] dep ${fmtSec(bst.departureTime)} [departureTime:${bst.departureTime}]${pickup}${dropoff}`,
+            `- stopId:${bst.stopId} (${bst.stopName ?? 'unknown'}) arr ${fmtTimeSec(bst.arrivalTime)} [arrivalTime:${bst.arrivalTime}] dep ${fmtTimeSec(bst.departureTime)} [departureTime:${bst.departureTime}]${pickup}${dropoff}`,
           );
         }
       }

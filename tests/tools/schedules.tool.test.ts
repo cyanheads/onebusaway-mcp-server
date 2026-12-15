@@ -328,14 +328,16 @@ describe('getScheduleForRoute', () => {
     expect(result.content.length).toBeGreaterThan(0);
     expect(mockService.getScheduleForRoute).not.toHaveBeenCalled();
   });
-  it('returns route schedule from service', async () => {
+  it('returns route schedule from service with full detail requested', async () => {
     const ctx = createToolContext(getScheduleForRoute);
     mockService.getScheduleForRoute.mockResolvedValue(ROUTE_SCHEDULE);
-    const input = getScheduleForRoute.input.parse({ routeId: '1_100259' });
+    const input = getScheduleForRoute.input.parse({ routeId: '1_100259', includeStopTimes: true });
     const result = await getScheduleForRoute.handler(input, ctx);
     expect(result.routeId).toBe('1_100259');
     expect(result.trips).toHaveLength(1);
-    expect(result.trips[0]!.stops).toHaveLength(2);
+    const [trip] = result.trips;
+    if (!trip || !('stops' in trip)) throw new Error('Expected full stop times');
+    expect(trip.stops).toHaveLength(2);
   });
 
   it('enriches with queriedRoute and tripCount', async () => {
@@ -393,6 +395,9 @@ describe('getScheduleForRoute', () => {
     expect(text).toContain('44');
     expect(text).toContain('trip_abc');
     expect(text).toContain('1_75403');
+    expect(text).toContain(
+      'Departs U-District at 08:01, arrives University Way at 08:02 — 2 stops',
+    );
     // service date shown as human-readable text AND raw ms for format parity
     expect(text).toMatch(/service date/i);
     expect(text).toContain(NOW_MS.toString());

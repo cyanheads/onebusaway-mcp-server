@@ -15,8 +15,8 @@
 | `onebusaway_get_stop` | Fetch details for a specific stop by ID. Returns name, coordinates, served routes, and wheelchair accessibility. | `stopId` | `readOnlyHint: true` |
 | `onebusaway_get_route` | Fetch details for a specific route by ID, including schedule URL and route color. | `routeId` | `readOnlyHint: true` |
 | `onebusaway_get_schedule_for_stop` | Departure schedule by route and direction, optionally selecting rows. | `stopId`, `date?` (`YYYY-MM-DD`), `routeId?`, `departureFromMs?`, `departureBeforeMs?` | `readOnlyHint: true` |
-| `onebusaway_get_schedule_for_route` | Route trips and complete stop sequences, optionally selected. | `routeId`, `date?` (`YYYY-MM-DD`), `tripId?` or `departureFromSec?` / `departureBeforeSec?` | `readOnlyHint: true` |
-| `onebusaway_get_trip` | Real-time status and stop sequence for an active trip. Returns vehicle position, schedule deviation, and stops remaining. | `tripId`, `serviceDateMs?`, `includeSchedule?` | `readOnlyHint: true` |
+| `onebusaway_get_schedule_for_route` | Trip summaries by direction, optionally with full sequences. | `routeId`, `date?` (`YYYY-MM-DD`), `includeStopTimes?`, `tripId?` or `departureFromSec?` / `departureBeforeSec?` | `readOnlyHint: true` |
+| `onebusaway_get_trip` | Requested route, service date and stop sequence alongside the vehicle's live status. | `tripId`, `serviceDateMs?`, `includeSchedule?` | `readOnlyHint: true` |
 | `onebusaway_get_vehicles` | Real-time vehicle positions for an agency, optionally filtered to one route, with missing-position counts and counter-clockwise orientation from east. | `agencyId`, `routeId?` | `readOnlyHint: true` |
 | `onebusaway_list_agencies` | List all transit agencies served by this OneBusAway instance, with agency IDs needed for other calls. | (none) | `readOnlyHint: true`, `openWorldHint: false` |
 | `onebusaway_list_routes_for_agency` | List all routes operated by an agency. | `agencyId` | `readOnlyHint: true`, `openWorldHint: false` |
@@ -63,7 +63,9 @@ The server provides real-time arrivals, vehicle tracking, route/stop discovery, 
 |:--------|:------|:--------|
 | `OneBusAwayService` | `onebusaway-sdk` npm client | All tools |
 
-Single service, single SDK client. Initialized once at startup with `baseURL` and `apiKey` from env config, and `maxRetries: 0` to disable the SDK's built-in retry — one tool call issues one upstream request. A process-wide pacer (`ONEBUSAWAY_RATE_LIMIT_*`) queues every upstream request against the shared API key's budget and fails a call that gets no slot as retryable `rate_limited`. All tool handlers call through the service — no direct HTTP in handlers.
+One service owns the SDK client, configured at startup with `baseURL`, `apiKey` and `maxRetries: 0`. A process-wide pacer (`ONEBUSAWAY_RATE_LIMIT_*`) queues requests against the shared API key's budget. Failure to get a slot returns retryable `rate_limited`.
+
+Overlapping metadata, discovery, block and schedule reads share a pending request keyed by SDK operation, path and effective query. Sharing before pacing saves a slot while discarding settled results keeps each subsequent read live. Each caller maps and selects independently. Only the last queued cancellation withdraws a request. Dispatched reads finish normally. Arrivals, stop context, trip details, vehicles and alerts stay independent.
 
 ---
 
@@ -358,12 +360,13 @@ Selectors filter individual departure rows and remove empty directions/routes. W
 
 ### `onebusaway_get_schedule_for_route`
 
-**Description:** Full-day schedule for a route — all trips, stop sequences, and departure times for the specified date (defaults to today).
+**Description:** Daily route timetable with trip summaries by default and full stop times on request.
 
 **Input schema:**
 ```
 routeId: string — Agency-prefixed route ID.
 date: string? — A real calendar date as YYYY-MM-DD, validated as for onebusaway_get_schedule_for_stop. Omitted or "" means today.
+includeStopTimes: boolean (default false) — Return complete stop sequences instead of endpoints and counts.
 tripId: string? — Exact trip ID; blank means omitted. Mutually exclusive with departure bounds.
 departureFromSec: integer? — Non-negative inclusive GTFS departure lower bound, including values beyond 86400.
 departureBeforeSec: integer? — Non-negative exclusive GTFS departure upper bound; must exceed the lower bound when both exist.
@@ -379,11 +382,18 @@ trips: Array of:
   tripId: string — For follow-up onebusaway_get_trip calls.
   tripHeadsign: string
   serviceId: string
-  stops: Array of: { stopId: string, stopName: string, arrivalTime: number, departureTime: number }
+  Default summary:
+    stopCount: number | null
+    firstStop: { stopId: string, stopName: string, departureTime: number | null } | null
+    lastStop: { stopId: string, stopName: string, arrivalTime: number | null } | null
+  With includeStopTimes:
+    stops: Array of: { stopId: string, stopName: string, arrivalTime: number | null, departureTime: number | null }
 selection?: { tripId?, departureFromSec?, departureBeforeSec?, total, returned } — Trip counts before/after local selection.
 ```
 
-Route, stop, headsign, and service metadata resolve field by field from references, then legacy entry metadata, then grouping/stop-time and ID/empty fallbacks. Reference trips supply metadata only; scheduled enumeration and stop order come from the existing entry/grouping paths. Selectors match whole trips by ID or any departure in the half-open interval, retaining every stop. With no selector, preserve the complete response and omit selection metadata; an empty match succeeds with a notice. No default cap or continuation cursor is applied.
+Route, stop, headsign and service metadata resolve field by field from references, then legacy entries, then groupings, stop times and ID or empty fallbacks. Enumerate scheduled trips from the legacy entry or its groupings. Group by first-seen direction using the grouping's direction ID, then the trip reference. Sort each group stably by first departure in GTFS seconds, untimed trips last. Append unresolved trips in source order.
+
+Match the exact trip ID or any departure in the half-open interval before projection so a middle stop can select a trip without changing its endpoints. Summaries avoid repeating every intermediate stop for timetable queries. A missing sequence gives a null count, an empty one gives zero, and both have null endpoints. Full mode returns an empty array for either and names missing sequences in a notice. Without selectors return every trip and omit selection metadata. An empty match succeeds with a notice. Missing arrival or departure times remain null. A window returns confirmed matches and names trips with an uncertain match in a notice.
 
 **Error contract:**
 ```
@@ -396,7 +406,7 @@ Route, stop, headsign, and service metadata resolve field by field from referenc
 
 ### `onebusaway_get_trip`
 
-**Description:** Real-time status and stop sequence for a trip. Returns vehicle position, schedule deviation, current phase, and remaining stops. Use `tripId` from `onebusaway_get_arrivals` to look up a specific vehicle's progress.
+**Description:** The requested trip's route and schedule alongside the block's current vehicle status. Use `tripId` from `onebusaway_get_arrivals`.
 
 **Input schema:**
 ```
@@ -408,6 +418,8 @@ includeSchedule: boolean (default true) — Whether to include the full stop seq
 **Output schema:**
 ```
 tripId: string
+routeId: string | null — From the requested trip's reference.
+serviceDateMs: number | null — The trip entry's serviceDate in Unix milliseconds, even when the schedule is omitted.
 routeShortName: string
 tripHeadsign: string
 timezone: string — Validated trip-route agency zone, otherwise UTC.
@@ -490,9 +502,12 @@ activeServiceIds: string[] — Calendar IDs required active for the first return
 inactiveServiceIds: string[] — Calendar IDs required inactive for the first returned configuration.
 trips: Array of:
   tripId: string
+  routeId: string | null
+  routeShortName: string | null — Trip short name, then route shortName, then nullSafeShortName.
+  tripHeadsign: string | null
   distanceAlongBlock: number — Meters from block start.
   accumulatedSlackTime: number — Layover seconds before this trip.
-  blockStopTimes: Array of: { stopId: string, arrivalTime: number, departureTime: number, pickupType?: number, dropOffType?: number } — GTFS seconds from midnight.
+  blockStopTimes: Array of: { stopId: string, stopName: string | null, arrivalTime: number, departureTime: number, pickupType?: number, dropOffType?: number } — GTFS seconds from midnight.
 alternateConfigurations: Array of: { activeServiceIds: string[], inactiveServiceIds: string[], trips: same trip shape } — Every remaining configuration in upstream order, including empty slots.
 selection?: { tripId?, departureFromSec?, departureBeforeSec?, total, returned, configurationCounts: Array of { total, returned } }
 ```

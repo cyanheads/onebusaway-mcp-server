@@ -33,6 +33,8 @@ const SCHED_DEP_2 = 8 * 3600 + 3 * 60; // 08:03
 const TRIP_RESULT = {
   timezone: 'America/Los_Angeles',
   tripId: 'trip_abc',
+  routeId: '1_100259',
+  serviceDateMs: 1747983600000,
   routeShortName: '44',
   tripHeadsign: 'Downtown Seattle',
   blockId: '1_block_42',
@@ -70,6 +72,24 @@ const TRIP_RESULT = {
 };
 
 describe('getTrip', () => {
+  it('renders a zero epoch in the requested timezone and keeps the timestamp', () => {
+    const trip = { ...TRIP_RESULT, status: { ...TRIP_RESULT.status, lastUpdateTime: 0 } };
+    expect(contentText(getTrip.format!(trip))).toContain('16:00 America/Los_Angeles (0)');
+  });
+
+  it.each([
+    ['Invalid/Zone', 0],
+    ['UTC', 8_640_000_000_000_001],
+  ] as const)(
+    'keeps the zone and raw timestamp when local time is unavailable in %s',
+    (timezone, lastUpdateTime) => {
+      const trip = { ...TRIP_RESULT, timezone, status: { ...TRIP_RESULT.status, lastUpdateTime } };
+      expect(contentText(getTrip.format!(trip))).toContain(
+        `Local time unavailable in ${timezone} (${lastUpdateTime})`,
+      );
+    },
+  );
+
   it('keeps the requested schedule and attributes mismatched vehicle status', async () => {
     mockService.getTrip.mockResolvedValue({
       ...TRIP_RESULT,

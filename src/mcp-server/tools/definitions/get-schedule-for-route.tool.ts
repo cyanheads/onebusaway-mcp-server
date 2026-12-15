@@ -1,11 +1,11 @@
 /**
- * @fileoverview Full-day schedule for a route — all trips and stop sequences.
+ * @fileoverview Route timetable with trip summaries or complete stop sequences.
  * @module mcp-server/tools/definitions/get-schedule-for-route.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { formatEpoch } from '@/mcp-server/tools/format-helpers.js';
+import { fmtTimeSec, formatEpoch } from '@/mcp-server/tools/format-helpers.js';
 import {
   checkTripSelectors,
   renderSelection,
@@ -15,25 +15,52 @@ import {
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
-/** Format seconds-from-midnight (GTFS schedule) as HH:MM. */
-function fmtTimeSec(secs: number): string {
-  const h = Math.floor(secs / 3600)
-    .toString()
-    .padStart(2, '0');
-  const m = Math.floor((secs % 3600) / 60)
-    .toString()
-    .padStart(2, '0');
-  return `${h}:${m}`;
+const tripFields = {
+  tripId: z
+    .string()
+    .describe(
+      'Exact trip ID for onebusaway_get_trip or for retrieving this sequence with includeStopTimes.',
+    ),
+  tripHeadsign: z.string().describe('Destination sign text.'),
+  serviceId: z.string().describe('Service calendar ID.'),
+};
+const stopFields = {
+  stopId: z.string().describe('Stop ID.'),
+  stopName: z.string().describe('Stop name.'),
+};
+const arrivalTime = z
+  .number()
+  .nullable()
+  .describe(
+    'Scheduled arrival in GTFS seconds from midnight, possibly beyond 24:00. Null if unavailable.',
+  );
+const departureTime = z
+  .number()
+  .nullable()
+  .describe(
+    'Scheduled departure in GTFS seconds from midnight, possibly beyond 24:00. Null if unavailable.',
+  );
+
+function clock(seconds: number | null, exact = true): string {
+  if (seconds === null) return 'unknown';
+  return exact ? `${fmtTimeSec(seconds)} [${seconds}s]` : fmtTimeSec(seconds);
 }
 
+/** Select whole trips before reducing their stop sequences to endpoints. */
 export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
   title: 'Get Route Schedule',
   description:
-    'Full-day schedule for a route — all trips, stop sequences, and departure times for the specified date (defaults to today). Optionally select an exact tripId or complete trips having any departure in a half-open GTFS-seconds interval; selection includes counts before and after filtering. Without selectors, returns all mapped trips with no default cap. For live predictions, use onebusaway_get_arrivals at specific stops instead.',
+    'Scheduled trips for a route and date (default today), summarized by stop count and endpoints. Use includeStopTimes for full sequences. Select an exact tripId or any departure in a half-open GTFS-seconds interval, including intermediate stops. Selection reports counts before and after filtering. Without selectors all trips are returned. For live predictions at a specific stop use onebusaway_get_arrivals.',
   annotations: { readOnlyHint: true },
   input: z
     .object({
       ...tripSelectorFields,
+      includeStopTimes: z
+        .boolean()
+        .default(false)
+        .describe(
+          'Return every stop and both scheduled times for each matching trip instead of the summary.',
+        ),
       routeId: oneBusAwayIdSchema.describe(
         'Raw agency-prefixed route ID (e.g. "1_100259"). Use onebusaway_find_routes or onebusaway_list_routes_for_agency to discover IDs.',
       ),
@@ -71,30 +98,46 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
     trips: z
       .array(
         z
-          .object({
-            tripId: z.string().describe('Trip ID for follow-up onebusaway_get_trip calls.'),
-            tripHeadsign: z.string().describe('Destination sign text.'),
-            serviceId: z.string().describe('Service calendar ID.'),
-            stops: z
-              .array(
-                z
-                  .object({
-                    stopId: z.string().describe('Stop ID.'),
-                    stopName: z.string().describe('Stop name.'),
-                    arrivalTime: z
-                      .number()
-                      .describe('Scheduled arrival time as seconds from midnight (GTFS format).'),
-                    departureTime: z
-                      .number()
-                      .describe('Scheduled departure time as seconds from midnight (GTFS format).'),
-                  })
-                  .describe('A stop time along this trip.'),
-              )
-              .describe('Stop sequence for this trip.'),
-          })
-          .describe('A single trip with its scheduled stop sequence.'),
+          .union([
+            z
+              .object({
+                ...tripFields,
+                stopCount: z
+                  .number()
+                  .int()
+                  .nonnegative()
+                  .nullable()
+                  .describe('Stop count, or null if the sequence was unavailable.'),
+                firstStop: z
+                  .object({ ...stopFields, departureTime })
+                  .nullable()
+                  .describe('First scheduled stop, null for empty or missing sequences.'),
+                lastStop: z
+                  .object({ ...stopFields, arrivalTime })
+                  .nullable()
+                  .describe('Last scheduled stop, null for empty or missing sequences.'),
+              })
+              .describe('Trip summary.'),
+            z
+              .object({
+                ...tripFields,
+                stops: z
+                  .array(
+                    z
+                      .object({ ...stopFields, arrivalTime, departureTime })
+                      .describe('Scheduled stop.'),
+                  )
+                  .describe(
+                    'Complete stop sequence. Unavailable sequences are empty and identified in the notice.',
+                  ),
+              })
+              .describe('Trip with full stop times.'),
+          ])
+          .describe('A trip summary or full trip.'),
       )
-      .describe('All trips for this route on this date, with their stop sequences.'),
+      .describe(
+        'Trips by first-seen direction, then first departure with untimed trips last. Unknown directions follow in source order.',
+      ),
   }),
   errors: [
     {
@@ -124,16 +167,11 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
       .optional()
       .describe('Date parameter used for the schedule request, if specified.'),
     tripCount: z.number().describe('Number of trips for this route on this date.'),
-    notice: z
-      .string()
-      .optional()
-      .describe(
-        'Guidance when no trips were found — e.g. no service on weekends or holiday schedule in effect.',
-      ),
+    notice: z.string().optional().describe('Guidance for empty results or missing stop sequences.'),
   },
 
   async handler(input, ctx) {
-    const result = await getOneBusAwayService().getScheduleForRoute(
+    const { uncertainTripIds, ...result } = await getOneBusAwayService().getScheduleForRoute(
       {
         routeId: input.routeId,
         ...(input.date && { date: input.date }),
@@ -155,7 +193,11 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
       ...(input.date && { date: input.date }),
       tripCount: result.trips.length,
     });
-    if (result.trips.length === 0) {
+    if (uncertainTripIds) {
+      ctx.enrich.notice(
+        `Departure times unavailable for trips: ${uncertainTripIds.join(', ')}. Their match against this window is unknown.`,
+      );
+    } else if (result.trips.length === 0) {
       ctx.enrich.notice(
         result.selection
           ? 'No trips matched the applied selection in this response.'
@@ -163,7 +205,31 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
       );
     }
 
-    return result;
+    if (input.includeStopTimes) {
+      const missing: string[] = [];
+      const trips = result.trips.map(({ stopTimesUnavailable, ...trip }) => {
+        if (stopTimesUnavailable) missing.push(trip.tripId);
+        return trip;
+      });
+      if (missing.length)
+        ctx.enrich.notice(`Stop times unavailable for trips: ${missing.join(', ')}.`);
+      return { ...result, trips };
+    }
+    const trips = result.trips.map(({ stops, stopTimesUnavailable, ...trip }) => {
+      const first = stops[0];
+      const last = stops.at(-1);
+      return {
+        ...trip,
+        stopCount: stopTimesUnavailable ? null : stops.length,
+        firstStop: first
+          ? { stopId: first.stopId, stopName: first.stopName, departureTime: first.departureTime }
+          : null,
+        lastStop: last
+          ? { stopId: last.stopId, stopName: last.stopName, arrivalTime: last.arrivalTime }
+          : null,
+      };
+    });
+    return { ...result, trips };
   },
 
   format: (result) => {
@@ -177,19 +243,30 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
     if (result.selection) lines.push(renderSelection(result.selection));
     for (const t of result.trips) {
       lines.push(`\n### Trip ${t.tripId} → ${t.tripHeadsign} (serviceId: ${t.serviceId})`);
-      if (t.stops.length > 0) {
-        const first = t.stops.at(0);
+      if ('stops' in t) {
+        const first = t.stops[0];
         const last = t.stops.at(-1);
         if (first && last) {
           lines.push(
-            `Departs ${first.stopName} at ${fmtTimeSec(first.departureTime)}, arrives ${last.stopName} at ${fmtTimeSec(last.arrivalTime)} — ${t.stops.length} stops`,
+            `Departs ${first.stopName} at ${clock(first.departureTime, false)}, arrives ${last.stopName} at ${clock(last.arrivalTime, false)} — ${t.stops.length} stops`,
           );
-        }
+        } else lines.push('No stop times listed.');
         for (const s of t.stops) {
           lines.push(
-            `- ${fmtTimeSec(s.arrivalTime)} [${s.arrivalTime}s] ${s.stopName} (${s.stopId}) dep ${fmtTimeSec(s.departureTime)} [${s.departureTime}s]`,
+            `- ${clock(s.arrivalTime)} ${s.stopName} (${s.stopId}) dep ${clock(s.departureTime)}`,
           );
         }
+      } else if (t.firstStop && t.lastStop) {
+        const { firstStop: first, lastStop: last } = t;
+        lines.push(
+          `Departs ${first.stopName} (${first.stopId}) at ${clock(first.departureTime)}, arrives ${last.stopName} (${last.stopId}) at ${clock(last.arrivalTime)} — ${t.stopCount} ${t.stopCount === 1 ? 'stop' : 'stops'}`,
+        );
+      } else {
+        lines.push(
+          t.stopCount === null
+            ? 'Stop count unknown. Endpoints unavailable.'
+            : '0 stops. No endpoints.',
+        );
       }
     }
     return [{ type: 'text', text: lines.join('\n') }];

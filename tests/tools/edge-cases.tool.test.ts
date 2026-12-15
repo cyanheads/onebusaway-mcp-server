@@ -505,6 +505,8 @@ describe('getTrip edge cases', () => {
   it('formats trip with active situation IDs', () => {
     const tripWithAlerts = {
       timezone: 'UTC',
+      routeId: '1_100259',
+      serviceDateMs: NOW_MS,
       tripId: 'trip_abc',
       routeShortName: '44',
       tripHeadsign: 'Downtown',
@@ -532,6 +534,8 @@ describe('getTrip edge cases', () => {
   it('renders null status fields as explicit "none", never omitted or "null"', () => {
     const noPos = {
       timezone: 'UTC',
+      routeId: null,
+      serviceDateMs: null,
       tripId: 'trip_abc',
       routeShortName: '44',
       tripHeadsign: 'Downtown',
@@ -574,6 +578,8 @@ describe('getTrip edge cases', () => {
     }));
     const bigTrip = {
       timezone: 'UTC',
+      routeId: '1_100259',
+      serviceDateMs: NOW_MS,
       tripId: 'trip_big',
       routeShortName: '44',
       tripHeadsign: 'Terminus',
@@ -715,18 +721,27 @@ describe('getBlock edge cases', () => {
       trips: [
         {
           tripId: '1_trip_first',
+          routeId: '1_100259',
+          routeShortName: '44',
+          tripHeadsign: 'Downtown',
           distanceAlongBlock: 0,
           accumulatedSlackTime: 0,
-          blockStopTimes: [{ stopId: '1_75400', arrivalTime: 32400, departureTime: 32400 }],
+          blockStopTimes: [
+            { stopId: '1_75400', stopName: null, arrivalTime: 32400, departureTime: 32400 },
+          ],
         },
         {
           tripId: '1_trip_second',
+          routeId: '1_100225',
+          routeShortName: '45',
+          tripHeadsign: 'North',
           distanceAlongBlock: 15000,
           accumulatedSlackTime: 600,
           blockStopTimes: [
-            { stopId: '1_75500', arrivalTime: 36000, departureTime: 36060 },
+            { stopId: '1_75500', stopName: null, arrivalTime: 36000, departureTime: 36060 },
             {
               stopId: '1_75600',
+              stopName: null,
               arrivalTime: 36300,
               departureTime: 36360,
               pickupType: 1,
@@ -752,18 +767,21 @@ describe('getBlock edge cases', () => {
       trips: [
         {
           tripId: '1_trip_late',
+          routeId: null,
+          routeShortName: null,
+          tripHeadsign: null,
           distanceAlongBlock: 0,
           accumulatedSlackTime: 0,
           blockStopTimes: [
             // 25:30:00 = seconds past midnight of the next day
-            { stopId: '1_75400', arrivalTime: 91800, departureTime: 91800 },
+            { stopId: '1_75400', stopName: null, arrivalTime: 91800, departureTime: 91800 },
           ],
         },
       ],
     };
     const text = (getBlock.format!(afterMidnight)[0] as { text: string }).text;
     expect(text).toContain('1_block_203');
-    // fmtSec(91800) = 25:30 — should render without crash
+    // 25:30 remains on the same service day.
     expect(text).toContain('25:30');
   });
 });
@@ -881,6 +899,11 @@ describe('getScheduleForRoute edge cases', () => {
     const input = getScheduleForRoute.input.parse({ routeId: '1_100259' });
     const result = await getScheduleForRoute.handler(input, ctx);
     expect(result.trips).toHaveLength(5);
+    expect(result.trips[4]).toMatchObject({
+      stopCount: 1,
+      firstStop: { stopId: '1_75400', departureTime: 43230 },
+      lastStop: { stopId: '1_75400', arrivalTime: 43200 },
+    });
     const enrichment = getEnrichment(ctx);
     expect(enrichment.tripCount).toBe(5);
   });

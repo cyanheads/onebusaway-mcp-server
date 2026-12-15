@@ -5,20 +5,14 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { coordsOrNone, formatEpoch, orNone } from '@/mcp-server/tools/format-helpers.js';
+import {
+  coordsOrNone,
+  fmtTimeSec,
+  formatEpoch,
+  orNone,
+} from '@/mcp-server/tools/format-helpers.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
-
-/** Format seconds-from-midnight (GTFS schedule) as HH:MM. */
-function fmtTimeSec(secs: number): string {
-  const h = Math.floor(secs / 3600)
-    .toString()
-    .padStart(2, '0');
-  const m = Math.floor((secs % 3600) / 60)
-    .toString()
-    .padStart(2, '0');
-  return `${h}:${m}`;
-}
 
 export const getTrip = tool('onebusaway_get_trip', {
   title: 'Get Trip Status',
@@ -47,6 +41,16 @@ export const getTrip = tool('onebusaway_get_trip', {
       .string()
       .describe('Validated timezone of the trip route agency, or UTC when unavailable or invalid.'),
     tripId: z.string().describe('The queried trip ID.'),
+    routeId: z
+      .string()
+      .nullable()
+      .describe('Route ID of the requested trip, or null when unreferenced.'),
+    serviceDateMs: z
+      .number()
+      .nullable()
+      .describe(
+        'Service date reported for the requested trip in Unix milliseconds, or null when absent.',
+      ),
     routeShortName: z.string().describe('Route short name (e.g. "44").'),
     tripHeadsign: z.string().describe('Destination sign text.'),
     blockId: z
@@ -117,7 +121,7 @@ export const getTrip = tool('onebusaway_get_trip', {
       code: JsonRpcErrorCode.NotFound,
       when: 'Trip ID not found or not active for the service date.',
       recovery:
-        'Verify the tripId from an arrivals response; if the trip has completed, fetch the schedule instead with onebusaway_get_schedule_for_route.',
+        'Verify the tripId from an arrivals response. For a completed trip, call onebusaway_get_schedule_for_route with its routeId, tripId and includeStopTimes set to true for the full sequence.',
       thrownBy: 'service',
     },
     {
@@ -174,6 +178,8 @@ export const getTrip = tool('onebusaway_get_trip', {
     const lines: string[] = [
       `## Route ${result.routeShortName} → ${result.tripHeadsign}`,
       `**Trip ID:** ${result.tripId}`,
+      `**Route ID:** ${result.routeId ?? 'unknown'}`,
+      `**Service date (Unix ms):** ${result.serviceDateMs ?? 'unknown'}`,
       `**Timezone:** ${result.timezone}`,
       '\n## Vehicle status',
       `**Active trip ID:** ${orNone(s.activeTripId)}`,

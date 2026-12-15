@@ -116,6 +116,19 @@ describe('resource reads through the SDK', () => {
     expect(body).toMatchObject({ error: { code: JsonRpcErrorCode.ValidationError } });
     expect(getOneBusAwayService).not.toHaveBeenCalled();
   });
+
+  it.each(['route', 'stop'])('explains a double-encoded %s ID after one decode', async (kind) => {
+    const body = await read(`onebusaway://${kind}/1_%2531`);
+    expect(body).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        message: expect.stringContaining(
+          `${kind}Id: Use a nonempty raw OneBusAway ID from discovery`,
+        ),
+      },
+    });
+    expect(getOneBusAwayService).not.toHaveBeenCalled();
+  });
 });
 
 it('preserves the display titles of the concrete resource listings', async () => {

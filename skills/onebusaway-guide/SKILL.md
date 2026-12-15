@@ -4,7 +4,7 @@ description: Resolve and interpret onebusaway_* transit results when choosing a 
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -39,7 +39,9 @@ Pass raw IDs from the same configured instance as tool arguments; resource URIs 
 
 For the next departure toward a destination, discover candidate stops and apply the boarding-stop gate. Use `onebusaway_get_arrivals` for a departure check, or `onebusaway_get_stop_context` when the question includes disruptions. Match the route and headsign before selecting an arrival. Compute a countdown from the selected predicted timestamp when available, otherwise the scheduled timestamp, relative to response `currentTime`; label a schedule-only result accordingly.
 
-For a particular bus's progress, start with the matching arrival's trip ID and use `onebusaway_get_trip`. Check the update timestamp and `status.activeTripId` before attributing live status to a trip. The top-level schedule belongs to the requested trip. If the trip lookup fails, consult its route schedule. Follow a non-null block ID when the question concerns the vehicle's other trips.
+For a particular bus's progress, start with the matching arrival's trip ID and use `onebusaway_get_trip`. Check the update timestamp and `status.activeTripId` before attributing live status to a trip. The top-level route, service date and schedule belong to the requested trip. To check whether the vehicle changes routes, follow its block ID and compare the route IDs and headsigns within each applicable configuration. A missing route ID leaves the change unresolved.
+
+For the first trip toward a destination, compare first departures within the matching direction. The first direction listed can start later than another direction. For a particular boarding stop or a completed trip, call `onebusaway_get_schedule_for_route` with the route ID, service date, exact trip ID and `includeStopTimes: true`. A time window can match an intermediate stop even when both summary endpoints fall outside it. A null stop count means the sequence is unknown. A null time is unknown. Check the notice for trips whose missing departures prevent a definitive window match.
 
 For route-wide vehicle locations, pass the route ID and vehicle agency namespace to `onebusaway_get_vehicles`. Scope the answer to the requested namespace and check for missing positions and upstream truncation.
 

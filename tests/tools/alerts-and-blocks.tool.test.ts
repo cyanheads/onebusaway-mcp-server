@@ -65,12 +65,16 @@ const BLOCK_FIXTURE = {
   trips: [
     {
       tripId: '1_trip_A',
+      routeId: '1_100259',
+      routeShortName: '44',
+      tripHeadsign: 'University District',
       distanceAlongBlock: 0,
       accumulatedSlackTime: 0,
       blockStopTimes: [
-        { stopId: '1_75400', arrivalTime: 32400, departureTime: 32400 },
+        { stopId: '1_75400', stopName: 'Campus', arrivalTime: 32400, departureTime: 32400 },
         {
           stopId: '1_75403',
+          stopName: 'University Way',
           arrivalTime: 32700,
           departureTime: 32760,
           pickupType: 0,
@@ -80,9 +84,14 @@ const BLOCK_FIXTURE = {
     },
     {
       tripId: '1_trip_B',
+      routeId: null,
+      routeShortName: null,
+      tripHeadsign: null,
       distanceAlongBlock: 12000,
       accumulatedSlackTime: 300,
-      blockStopTimes: [{ stopId: '1_75500', arrivalTime: 36000, departureTime: 36060 }],
+      blockStopTimes: [
+        { stopId: '1_75500', stopName: null, arrivalTime: 36000, departureTime: 36060 },
+      ],
     },
   ],
 };
@@ -95,6 +104,9 @@ const BLOCK_SPARSE = {
   trips: [
     {
       tripId: '1_trip_C',
+      routeId: null,
+      routeShortName: null,
+      tripHeadsign: null,
       distanceAlongBlock: 0,
       accumulatedSlackTime: 0,
       blockStopTimes: [],
@@ -271,6 +283,7 @@ describe('getBlock', () => {
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('1_block_sparse');
     expect(text).toContain('1_trip_C');
+    expect(text).toContain('**Route:** unknown | **Route ID:** unknown | **Headsign:** unknown');
     expect(text).toContain('1_svc_weekend');
     // Empty activeServiceIds renders explicitly rather than dropping the line.
     expect(text).toContain('**Active service IDs:** none');

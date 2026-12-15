@@ -111,12 +111,16 @@ export interface BlockStopTime {
   dropOffType?: number;
   pickupType?: number;
   stopId: string;
+  stopName: string | null;
 }
 
 export interface BlockTrip {
   accumulatedSlackTime: number;
   blockStopTimes: BlockStopTime[];
   distanceAlongBlock: number;
+  routeId: string | null;
+  routeShortName: string | null;
+  tripHeadsign: string | null;
   tripId: string;
 }
 
@@ -220,8 +224,10 @@ export interface TripStatus {
 
 export interface TripResult {
   blockId: string | null;
+  routeId: string | null;
   routeShortName: string;
   schedule: TripScheduleStop[] | null;
+  serviceDateMs: number | null;
   situations: string[];
   status: TripStatus;
   timezone: string;
@@ -276,8 +282,8 @@ export interface StopScheduleResult {
 // --- Schedule for route ---
 
 export interface RouteScheduleStopTime {
-  arrivalTime: number;
-  departureTime: number;
+  arrivalTime: number | null;
+  departureTime: number | null;
   stopId: string;
   stopName: string;
 }
@@ -285,6 +291,8 @@ export interface RouteScheduleStopTime {
 export interface RouteScheduleTrip {
   serviceId: string;
   stops: RouteScheduleStopTime[];
+  /** A missing upstream sequence is distinct from an explicitly empty one. */
+  stopTimesUnavailable?: true;
   tripHeadsign: string;
   tripId: string;
 }
@@ -296,4 +304,6 @@ export interface RouteScheduleResult {
   serviceDateMs: number;
   timezone: string;
   trips: RouteScheduleTrip[];
+  /** Unmatched trips whose missing departures prevent a definitive window check. */
+  uncertainTripIds?: string[];
 }
