@@ -247,6 +247,7 @@ src/
   services/
     onebusaway/
       identifier.ts                     # Raw upstream path ID validation and encoding
+      invalid-upstream-request.ts       # Safe validation details for upstream 400 responses
       onebusaway-service.ts             # OneBusAway service — wraps onebusaway-sdk, paces upstream calls, error classification
       route-schedule.ts                 # Join timetable references and order trips within each direction
       types.ts                          # Domain types (Stop, Route, Arrival, Vehicle, etc.)
@@ -255,7 +256,11 @@ src/
       arrivals-shared.ts                # Arrivals input schema, arrival shape + renderer (get_arrivals, get_stop_context)
       alert-shared.ts                   # Full alert shape + renderer (get_alert, get_stop_context)
       format-helpers.ts                 # content[] rendering helpers (exact numbers, explicit "none")
+      page-by-id.ts                     # ID-ordered paging of agency routes and vehicles
       read-limits.ts                    # Read caps, strict schemas, and clamp reporting
+      schedule-selection.ts             # Shared timetable selectors and counts
+      stop-shared.ts                    # Stop schemas and rendering
+      telemetry.ts                      # Prediction and vehicle report fields and rendering
     tools/definitions/
       list-agencies.tool.ts             # onebusaway_list_agencies
       find-stops.tool.ts                # onebusaway_find_stops

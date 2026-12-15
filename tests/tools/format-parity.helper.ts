@@ -8,6 +8,9 @@
  * @module tests/tools/format-parity.helper
  */
 
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { z } from '@cyanheads/mcp-ts-core';
 import { expect } from 'vitest';
 
 type ContentBlock = { type: string; text?: string };
@@ -18,6 +21,17 @@ export function contentText(content: readonly ContentBlock[]): string {
     .filter((block) => block.type === 'text')
     .map((block) => block.text ?? '')
     .join('\n');
+}
+
+/** Read parsed text including link destinations, plus HTML for structural assertions. */
+export function parseContent(content: readonly ContentBlock[]) {
+  const parser = fileURLToPath(new URL('./read-markdown.mjs', import.meta.url));
+  const output = execFileSync('bun', ['--no-env-file', parser], {
+    input: contentText(content),
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  return z.object({ text: z.string(), html: z.string() }).parse(JSON.parse(output));
 }
 
 /**
@@ -31,10 +45,10 @@ export function contentText(content: readonly ContentBlock[]): string {
  * not here. Callers choose fixtures whose material values all render verbatim.
  */
 export function expectContentParity(content: readonly ContentBlock[], structured: unknown): void {
-  const text = contentText(content);
+  const { text } = parseContent(content);
   for (const { path, value } of materialLeaves(structured)) {
     expect(
-      text.includes(String(value)),
+      text.includes(String(value).replaceAll('\r\n', '\n').replaceAll('\r', '\n')),
       `structuredContent ${path} = ${JSON.stringify(value)} has no representation in content[]:\n\n${text}`,
     ).toBe(true);
   }

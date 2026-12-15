@@ -13,6 +13,7 @@ import { getStopContext } from '@/mcp-server/tools/definitions/get-stop-context.
 import { getTrip } from '@/mcp-server/tools/definitions/get-trip.tool.js';
 import { getVehicles } from '@/mcp-server/tools/definitions/get-vehicles.tool.js';
 import { searchRoutes } from '@/mcp-server/tools/definitions/search-routes.tool.js';
+import { searchStops } from '@/mcp-server/tools/definitions/search-stops.tool.js';
 import { createToolContext } from './tool-context.helper.js';
 
 vi.mock('@/services/onebusaway/onebusaway-service.js', () => ({
@@ -252,11 +253,15 @@ describe('getVehicles error contracts', () => {
 
 // ---- searchRoutes error contracts ----
 
-describe('searchRoutes error contracts', () => {
-  it('declares rate-limit recovery only', () => {
-    expect(searchRoutes.errors?.map((error) => error.reason)).toEqual(['rate_limited']);
-  });
-});
+it.each([searchRoutes, searchStops])(
+  '$name declares prefix validation and rate-limit recovery',
+  (tool) => {
+    expect(tool.errors?.map((error) => error.reason).sort()).toEqual([
+      'invalid_search_prefix',
+      'rate_limited',
+    ]);
+  },
+);
 
 // ---- getScheduleForStop error contracts ----
 

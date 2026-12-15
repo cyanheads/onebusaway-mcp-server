@@ -5,19 +5,29 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
 import {
   coordsOrNone,
   fmtTimeSec,
-  formatEpoch,
+  heading,
+  listOrNone,
+  noticeTrailer,
   orNone,
 } from '@/mcp-server/tools/format-helpers.js';
+import {
+  deviation,
+  lastKnownLocation,
+  reportTime,
+  telemetryFields,
+  vehicleCoordinates,
+} from '@/mcp-server/tools/telemetry.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const getTrip = tool('onebusaway_get_trip', {
   title: 'Get Trip Status',
   description:
-    'Get the requested trip’s stop sequence and the vehicle status reported for its block. The status may describe a different active trip in the same block. Use the raw tripId from onebusaway_get_arrivals or a schedule lookup.',
+    'Get the requested trip’s stop sequence and the vehicle status reported for its block. The status may describe a different active trip in the same block. Only apply the status to the requested trip when activeTripId matches. Positions may be estimated. Use tripId from an arrival, vehicle or schedule.',
   annotations: { readOnlyHint: true },
   input: z.object({
     tripId: oneBusAwayIdSchema.describe(
@@ -29,7 +39,7 @@ export const getTrip = tool('onebusaway_get_trip', {
       .min(0)
       .optional()
       .describe(
-        'Service date as Unix milliseconds (midnight local time) — a non-negative integer. Only needed for trips from a previous service day. Omit to use today.',
+        'Service date as Unix milliseconds (midnight local time) — a non-negative integer. Pass serviceDateMs from the same arrival or vehicle row as tripId when available. Omit to use today.',
       ),
     includeSchedule: z
       .boolean()
@@ -74,21 +84,26 @@ export const getTrip = tool('onebusaway_get_trip', {
           .describe(
             'Current journey phase (e.g. "in_progress", "layover_before", "layover_during").',
           ),
-        predicted: z.boolean().describe('True if GPS-tracked real-time data is available.'),
-        position: z
-          .object({
-            lat: z.number().describe('Vehicle latitude.'),
-            lon: z.number().describe('Vehicle longitude.'),
-          })
+        ...telemetryFields,
+        lastKnownLocation,
+        status: z
+          .string()
           .nullable()
-          .describe('Current vehicle position if available, or null.'),
-        scheduleDeviation: z.number().describe('Seconds late (positive) or early (negative).'),
+          .describe(
+            'Raw status of the active trip, or null if unavailable. A cancellation belongs to activeTripId.',
+          ),
+        position: vehicleCoordinates
+          .nullable()
+          .describe('Vehicle position, possibly estimated, or null when unavailable.'),
         nextStop: z.string().nullable().describe('Stop ID of the next stop, or null.'),
         closestStop: z.string().nullable().describe('Stop ID of the closest stop, or null.'),
         vehicleId: z.string().nullable().describe('Vehicle ID if known, or null.'),
         lastUpdateTime: z
           .number()
-          .describe('Timestamp of the last real-time update as Unix milliseconds.'),
+          .nullable()
+          .describe(
+            'Last vehicle update of any kind as Unix milliseconds, or null if unavailable.',
+          ),
       })
       .describe('Real-time vehicle status attributed to activeTripId when available.'),
     schedule: z
@@ -144,6 +159,8 @@ export const getTrip = tool('onebusaway_get_trip', {
       ),
   },
 
+  enrichmentTrailer: noticeTrailer,
+
   async handler(input, ctx) {
     const result = await getOneBusAwayService().getTrip(
       {
@@ -167,25 +184,20 @@ export const getTrip = tool('onebusaway_get_trip', {
 
   format: (result) => {
     const s = result.status;
-    const devSecs = s.scheduleDeviation;
-    const devLabel =
-      devSecs === 0
-        ? 'on time'
-        : devSecs > 0
-          ? `${Math.round(devSecs / 60)} min late`
-          : `${Math.round(Math.abs(devSecs) / 60)} min early`;
-
     const lines: string[] = [
-      `## Route ${result.routeShortName} → ${result.tripHeadsign}`,
-      `**Trip ID:** ${result.tripId}`,
-      `**Route ID:** ${result.routeId ?? 'unknown'}`,
+      heading('##', `Route ${result.routeShortName} → ${result.tripHeadsign}`),
+      `**Trip ID:** ${inline(result.tripId)}`,
+      `**Route ID:** ${inline(result.routeId ?? 'unknown')}`,
       `**Service date (Unix ms):** ${result.serviceDateMs ?? 'unknown'}`,
-      `**Timezone:** ${result.timezone}`,
+      `**Timezone:** ${inline(result.timezone)}`,
       '\n## Vehicle status',
       `**Active trip ID:** ${orNone(s.activeTripId)}`,
       `**Block trip sequence:** ${orNone(s.blockTripSequence)}`,
-      `**Phase:** ${s.phase} | **Predicted:** ${s.predicted}`,
-      `**Schedule deviation:** ${devLabel} (${s.scheduleDeviation}s)`,
+      `**Phase:** ${inline(s.phase)} | **Predicted:** ${s.predicted}`,
+      `**Active trip status:** ${orNone(s.status)}`,
+      `**Schedule deviation:** ${deviation(s.scheduleDeviation)}`,
+      `**Last known location:** ${coordsOrNone(s.lastKnownLocation)}`,
+      `**Last location update:** ${reportTime(s.lastLocationUpdateTime, result.timezone)}`,
     ];
 
     lines.push(`**Block:** ${orNone(result.blockId)}`);
@@ -193,19 +205,17 @@ export const getTrip = tool('onebusaway_get_trip', {
     lines.push(`**Position:** ${coordsOrNone(s.position)}`);
     lines.push(`**Next stop:** ${orNone(s.nextStop)}`);
     lines.push(`**Closest stop:** ${orNone(s.closestStop)}`);
-    lines.push(
-      `**Last update:** ${formatEpoch(s.lastUpdateTime, result.timezone)} (${s.lastUpdateTime})`,
-    );
+    lines.push(`**Last update:** ${reportTime(s.lastUpdateTime, result.timezone)}`);
 
     if (result.situations.length > 0) {
-      lines.push(`**Active alerts:** ${result.situations.join(', ')}`);
+      lines.push(`**Active alerts:** ${listOrNone(result.situations)}`);
     }
 
     if (result.schedule && result.schedule.length > 0) {
-      lines.push(`\n## Stop Sequence for ${result.tripId}`);
+      lines.push('', heading('##', `Stop Sequence for ${result.tripId}`));
       for (const st of result.schedule) {
         lines.push(
-          `- **${st.stopName}** (${st.stopId}) — arr ${fmtTimeSec(st.arrivalTime)} [${st.arrivalTime}s], dep ${fmtTimeSec(st.departureTime)} [${st.departureTime}s] | dist ${st.distanceAlongTripMeters}m`,
+          `- **${inline(st.stopName)}** (${inline(st.stopId)}) — arr ${fmtTimeSec(st.arrivalTime)} [${st.arrivalTime}s], dep ${fmtTimeSec(st.departureTime)} [${st.departureTime}s] | dist ${st.distanceAlongTripMeters}m`,
         );
       }
     } else {

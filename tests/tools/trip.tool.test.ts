@@ -40,6 +40,9 @@ const TRIP_RESULT = {
   blockId: '1_block_42',
   status: {
     activeTripId: 'trip_abc',
+    status: 'SCHEDULED',
+    lastKnownLocation: { lat: 0, lon: 1 },
+    lastLocationUpdateTime: NOW_MS - 15_000,
     blockTripSequence: 0,
     phase: 'in_progress',
     predicted: true,
@@ -72,13 +75,13 @@ const TRIP_RESULT = {
 };
 
 describe('getTrip', () => {
-  it('renders a zero epoch in the requested timezone and keeps the timestamp', () => {
-    const trip = { ...TRIP_RESULT, status: { ...TRIP_RESULT.status, lastUpdateTime: 0 } };
-    expect(contentText(getTrip.format!(trip))).toContain('16:00 America/Los_Angeles (0)');
+  it('shows a missing update without manufacturing a clock time', () => {
+    const trip = { ...TRIP_RESULT, status: { ...TRIP_RESULT.status, lastUpdateTime: null } };
+    expect(contentText(getTrip.format!(trip))).toContain('**Last update:** none');
   });
 
   it.each([
-    ['Invalid/Zone', 0],
+    ['Invalid/Zone', 1],
     ['UTC', 8_640_000_000_000_001],
   ] as const)(
     'keeps the zone and raw timestamp when local time is unavailable in %s',

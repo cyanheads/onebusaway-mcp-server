@@ -4,7 +4,7 @@ description: Resolve and interpret onebusaway_* transit results when choosing a 
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -18,18 +18,19 @@ Use OneBusAway for service at known stops, route timetables, and available real-
 | Agency | `onebusaway_list_agencies` or a discovered route; for vehicle lookup, use the namespace prefix of a known `vehicleId` |
 | Stop | `onebusaway_search_stops` for names, or `onebusaway_find_stops` for location and an optional stop code; trip stop sequences also carry stop IDs |
 | Route | `onebusaway_find_routes`, `onebusaway_list_routes_for_agency`, a stop's `routeIds`, or an arrival |
-| Trip | An arrival or schedule departure |
-| Situation | Arrival situation IDs or the situations returned alongside arrivals; trip results also reference situations |
+| Trip | An arrival, vehicle or scheduled stop time |
+| Situation | Alerts, arrival or trip references, or a notice naming an unresolved alert |
 | Block | A non-null block ID from `onebusaway_get_trip` |
 
-Pass raw IDs from the same configured instance as tool arguments; resource URIs accept URI encoding for their ID segment. Use the trip ID from an arrival or vehicle record for trip lookup.
+Pass raw IDs from the same configured instance as tool arguments. Resource URIs accept URI encoding for their ID segment. Carry a non-null `serviceDateMs` from the same arrival or vehicle row as `tripId` into `onebusaway_get_trip`. A calendar date inferred from a prediction can select the wrong run after midnight.
 
 ## Gates
 
-- Before choosing a boarding stop, reconcile its location, travel direction, served route, and arrival headsign with the rider's destination. Opposite directions can have similar stop names. When the available results cannot distinguish the intended stop, resolve that ambiguity before giving boarding advice.
+- Before choosing a boarding stop, reconcile its location, travel direction, served route and headsign with the rider’s destination. Opposite directions can have similar stop names. Check `distanceMeters` on code searches. OneBusAway can return a distant match, and the corners of the search square extend beyond `radius`. Resolve any ambiguity before giving boarding advice.
 - Before tracking a numbered route, resolve its exact route ID and the vehicle agency namespace. A route can be operated by a different agency from the one in its vehicles' IDs.
-- Before declaring a route or stop absent, try an appropriate alternate discovery path. Name-search support varies; an empty search is not coverage proof. Use coordinates near the service area, or discover the agency and browse its routes. Check `limitExceeded` before treating any returned list as complete.
-- For a predicted arrival's delay at the stop, compare `predictedArrivalTime` with `scheduledArrivalTime`. `scheduleDeviation` describes the vehicle's current timing. `stopsAway` is a signed block stop sequence offset; zero can also mean unavailable.
+- Before declaring a route or stop absent, check `outOfRange` and the instance’s coverage. Try coordinates near the service area or filter the agency’s route inventory by a name fragment or number. A name search can miss a known route.
+- Follow `nextOffset` with the same filters, even when `limitExceeded` is false. Agency and vehicle paging cannot recover rows omitted upstream. If a name search overflows without returning rows, follow its notice. Repeating the same request cannot advance the page. Nearby searches may return a different sample each time.
+- For delay at the stop, compare `predictedArrivalTime` with `scheduledArrivalTime`. `scheduleDeviation` describes the vehicle’s current timing. Null means unknown. `stopsAway` is a signed block stop sequence offset. Zero can also mean unavailable.
 - Before interpreting an empty arrivals response as no service, check the applied window and then the dated stop schedule. If a notice reports a reduced radius, count, or window, use the applied value when describing coverage. An empty vehicle response may reflect missing real-time telemetry.
 - Before concluding there are no disruptions, inspect notices about unresolved alert references. Missing alert detail is unknown, not an all-clear.
 - Before presenting a local clock time, establish the agency timezone. Arrival and stop-schedule timestamps are epoch milliseconds; trip stop-sequence times are GTFS seconds from midnight. Keep extended service-day hours attached to their service day rather than silently wrapping them into the same day's early morning.
@@ -37,14 +38,14 @@ Pass raw IDs from the same configured instance as tool arguments; resource URIs 
 
 ## Workflows
 
-For the next departure toward a destination, discover candidate stops and apply the boarding-stop gate. Use `onebusaway_get_arrivals` for a departure check, or `onebusaway_get_stop_context` when the question includes disruptions. Match the route and headsign before selecting an arrival. Compute a countdown from the selected predicted timestamp when available, otherwise the scheduled timestamp, relative to response `currentTime`; label a schedule-only result accordingly.
+For the next departure, match the route and headsign in `onebusaway_get_arrivals` or use `onebusaway_get_stop_context` for alert details too. Check the arrival’s own `status` before offering a ride. Exclude cancellations and trips ending here (`departureEnabled: false`), even if they show a scheduled time. The flags mark trip boundaries and cannot establish boarding permissions. Subtract `currentTime` from `predictedDepartureTime` for a countdown. If only `scheduledDepartureTime` is available, label it scheduled.
 
-For a particular bus's progress, start with the matching arrival's trip ID and use `onebusaway_get_trip`. Check the update timestamp and `status.activeTripId` before attributing live status to a trip. The top-level route, service date and schedule belong to the requested trip. To check whether the vehicle changes routes, follow its block ID and compare the route IDs and headsigns within each applicable configuration. A missing route ID leaves the change unresolved.
+For a particular bus’s progress, check `status.activeTripId` in `onebusaway_get_trip` before attributing the vehicle’s status or cancellation. Another trip may be active on the same block. The top-level route, service date and schedule describe the requested trip. When a trip visits the same stop twice, match the arrival’s zero-based `stopSequence` to its `schedule` array. This index is distinct from GTFS `stop_sequence` and the block sequence. For route changes, follow the block ID and compare routes and headsigns within each applicable configuration. A missing route ID leaves the change unresolved.
 
-For the first trip toward a destination, compare first departures within the matching direction. The first direction listed can start later than another direction. For a particular boarding stop or a completed trip, call `onebusaway_get_schedule_for_route` with the route ID, service date, exact trip ID and `includeStopTimes: true`. A time window can match an intermediate stop even when both summary endpoints fall outside it. A null stop count means the sequence is unknown. A null time is unknown. Check the notice for trips whose missing departures prevent a definitive window match.
+For the first trip toward a destination, compare first departures within the matching `directionId` in `onebusaway_get_schedule_for_route`. The first direction listed can start later than another direction. For an intermediate stop or a completed trip, supply the route ID, service date, exact trip ID and `includeStopTimes: true`. A time window can match an intermediate stop even when both endpoints fall outside it. A null stop count or time means unknown. Check the notice for uncertain matches.
 
-For route-wide vehicle locations, pass the route ID and vehicle agency namespace to `onebusaway_get_vehicles`. Scope the answer to the requested namespace and check for missing positions and upstream truncation.
+For route-wide locations, pass the route ID and vehicle agency namespace to `onebusaway_get_vehicles`. Each page reads a fresh snapshot. Vehicles may repeat or disappear. Check omission counts and upstream truncation. A prediction can accompany an estimated position. Use `lastLocationUpdateTime` to judge the age of a location report and `lastKnownLocation` on arrivals or trip status for the reported position. `lastUpdateTime` can reflect other updates.
 
-For tomorrow or another service day, choose the date in the agency's timezone and use the stop schedule for departures from one boarding point or the route schedule for the wider timetable. Timetable entries establish scheduled service, not a live prediction. For an after-midnight question, keep the requested calendar time and transit service day explicit before following a schedule trip into live trip lookup.
+For tomorrow or another service day, choose the date in the agency’s timezone. The stop timetable includes trips ending there. Check the route timetable’s `lastStop` before calling a stop time a departure. Keep the service day explicit when hours extend past midnight. Use arrivals to check for a live prediction.
 
-For a disruption investigation, reuse full alerts already returned by stop context. Fetch `onebusaway_get_alert` for an unresolved situation ID or when only a particular alert is needed. Keep unresolved references visible in the answer.
+For disruptions, reuse full alerts from stop context. Fetch `onebusaway_get_alert` for an unresolved situation ID or a single alert. Match each affected route and its `directionId` together, including direction `"0"`. Keep unresolved references visible in the answer.

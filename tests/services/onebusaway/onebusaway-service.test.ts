@@ -242,8 +242,7 @@ describe('upstream pacing (#25)', () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    // `searchStops` reads an absent `data` as an empty result — the smallest success payload.
-    h.methods.searchForStop.list.mockResolvedValue({ data: null });
+    h.methods.searchForStop.list.mockResolvedValue({ data: { list: [] } });
   });
 
   it('dispatches every call inside the budget immediately', async () => {
@@ -305,6 +304,30 @@ describe('upstream pacing (#25)', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(dispatched()).toEqual(['a', 'b']);
     await queued;
+  });
+
+  it('reports the shared cooldown after each independent or coalesced 429 and resets on success', async () => {
+    const limited = new h.RateLimitError('429');
+    h.methods.arrivalAndDeparture.list.mockRejectedValueOnce(limited);
+    const first = await caught(getOneBusAwayService().getArrivals({ stopId: '1_570' }, ctx));
+    expect(first.data).toMatchObject({ retryAfter: 5 });
+    await vi.advanceTimersByTimeAsync(5000);
+    for (const seconds of [10, 20, 40, 60, 60]) {
+      h.methods.searchForStop.list.mockRejectedValueOnce(limited);
+      for (const err of await Promise.all([caught(call('a')), caught(call('a'))])) {
+        expect(err.data).toMatchObject({
+          reason: 'rate_limited',
+          retryAfter: seconds,
+          recovery: { hint: expect.stringContaining(`Retry in ${seconds}s`) },
+        });
+        expect(err.message).toContain(`pause ${seconds}s`);
+      }
+      await vi.advanceTimersByTimeAsync(seconds * 1000);
+    }
+    expect(dispatched()).toEqual(['a', 'a', 'a', 'a', 'a']);
+    await call('success');
+    h.methods.searchForStop.list.mockRejectedValueOnce(limited);
+    expect((await caught(call('b'))).data).toMatchObject({ retryAfter: 5 });
   });
 
   it('rejects a queued call when ctx.signal aborts, without reaching upstream', async () => {
@@ -760,6 +783,15 @@ describe('response mapping on recorded live payloads', () => {
       predicted: true,
       predictedArrivalTime: 1790306954000,
       scheduledArrivalTime: 1790306910000,
+      scheduledDepartureTime: 1790306910000,
+      predictedDepartureTime: 1790306954000,
+      arrivalEnabled: true,
+      departureEnabled: true,
+      serviceDateMs: 1790233200000,
+      stopSequence: 4,
+      status: 'default',
+      lastKnownLocation: { lat: 47.61238479614258, lon: -122.34088134765625 },
+      lastLocationUpdateTime: 1790307087000,
       scheduleDeviation: 44,
       vehicleId: '1_8217',
       vehiclePosition: { lat: 47.612123652637884, lon: -122.34043220786704 },

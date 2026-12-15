@@ -1,11 +1,12 @@
 /**
- * @fileoverview Full-day departure schedule for a stop.
+ * @fileoverview Full-day timetable for a stop.
  * @module mcp-server/tools/definitions/get-schedule-for-stop.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { formatEpoch } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { formatEpoch, heading, noticeTrailer } from '@/mcp-server/tools/format-helpers.js';
 import {
   checkStopSelectors,
   renderSelection,
@@ -18,7 +19,7 @@ import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.j
 export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
   title: 'Get Stop Schedule',
   description:
-    'Full-day departure schedule for a stop. Lists every departure by route and direction for the specified date (defaults to today). Optionally filter departure rows by routeId and a half-open Unix-millisecond interval; selection includes counts before and after filtering. Without selectors, returns the complete mapped schedule with no default cap. For live predictions, use onebusaway_get_arrivals instead.',
+    'Scheduled stop times by route and direction for a date (default today). Trips can end here. Check lastStop in onebusaway_get_schedule_for_route to identify them. Optionally filter by routeId and a half-open Unix-millisecond interval. Selection includes counts before and after filtering. Without selectors, returns the complete mapped schedule with no default cap. For live predictions, use onebusaway_get_arrivals instead.',
   annotations: { readOnlyHint: true },
   input: z
     .object({
@@ -48,7 +49,7 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
     selection: stopSelectionSchema
       .optional()
       .describe(
-        'Applied selectors and departure counts before and after local selection; absent without selectors.',
+        'Applied selectors and stop-time counts before and after local selection; absent without selectors.',
       ),
     stopId: z.string().describe('The queried stop ID.'),
     stopName: z.string().describe('Stop name.'),
@@ -78,22 +79,26 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
                           .object({
                             scheduledDepartureTime: z
                               .number()
-                              .describe('Scheduled departure time as Unix milliseconds.'),
+                              .describe(
+                                'Scheduled stop time in Unix milliseconds, including trips ending here.',
+                              ),
                             tripId: z
                               .string()
                               .describe('Trip ID for follow-up onebusaway_get_trip calls.'),
                           })
-                          .describe('A single scheduled departure.'),
+                          .describe('A single scheduled stop time.'),
                       )
-                      .describe('All departures for this direction.'),
+                      .describe(
+                        'Scheduled stop times for this direction, including trips ending here.',
+                      ),
                   })
                   .describe('A service direction at this stop.'),
               )
               .describe('Service directions for this route at this stop.'),
           })
-          .describe('A route with its scheduled departures from this stop.'),
+          .describe('A route with its scheduled times at this stop.'),
       )
-      .describe('All routes with departures from this stop on this date.'),
+      .describe('All routes with scheduled times at this stop on this date.'),
   }),
   errors: [
     {
@@ -124,7 +129,7 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
       .describe('Date parameter used for the schedule request, if specified.'),
     routeCount: z
       .number()
-      .describe('Number of routes with departures from this stop on this date.'),
+      .describe('Number of routes with scheduled times at this stop on this date.'),
     notice: z
       .string()
       .optional()
@@ -132,6 +137,8 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
         'Guidance when no routes were found — e.g. no service on weekends or holiday schedule in effect.',
       ),
   },
+
+  enrichmentTrailer: noticeTrailer,
 
   async handler(input, ctx) {
     const result = await getOneBusAwayService().getScheduleForStop(
@@ -159,8 +166,8 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
     if (result.routes.length === 0) {
       ctx.enrich.notice(
         result.selection
-          ? 'No departures matched the applied selection in this response.'
-          : `No scheduled departures for stop ${input.stopId}${input.date ? ` on ${input.date}` : ' today'}. Service may not operate on this date.`,
+          ? 'No stop times matched the applied selection in this response.'
+          : `No scheduled stop times for stop ${input.stopId}${input.date ? ` on ${input.date}` : ' today'}. Service may not operate on this date.`,
       );
     }
 
@@ -170,19 +177,19 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
   format: (result) => {
     const serviceDateStr = formatEpoch(result.serviceDateMs, result.timezone, 'date');
     const lines: string[] = [
-      `## Schedule for ${result.stopName} (${result.stopId})`,
-      `**Timezone:** ${result.timezone}`,
+      heading('##', `Schedule for ${result.stopName} (${result.stopId})`),
+      `**Timezone:** ${inline(result.timezone)}`,
       `**Service date:** ${serviceDateStr} (${result.serviceDateMs})`,
       `**Routes:** ${result.routes.length}`,
     ];
     if (result.selection) lines.push(renderSelection(result.selection));
     for (const r of result.routes) {
-      lines.push(`\n### Route ${r.routeShortName} (${r.routeId})`);
+      lines.push('', heading('###', `Route ${r.routeShortName} (${r.routeId})`));
       for (const dir of r.directions) {
-        lines.push(`**→ ${dir.tripHeadsign}** (${dir.departures.length} departures)`);
+        lines.push(`**→ ${inline(dir.tripHeadsign)}** (${dir.departures.length} stop times)`);
         const times = dir.departures.map(
           (d) =>
-            `${formatEpoch(d.scheduledDepartureTime, result.timezone)} (${d.scheduledDepartureTime}) [${d.tripId}]`,
+            `${formatEpoch(d.scheduledDepartureTime, result.timezone)} (${d.scheduledDepartureTime}) [${inline(d.tripId)}]`,
         );
         lines.push(times.join(', '));
       }

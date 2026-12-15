@@ -1,20 +1,42 @@
 /**
- * @fileoverview List all routes operated by a specific agency.
+ * @fileoverview Filter and page the routes operated by a specific agency.
  * @module mcp-server/tools/definitions/list-routes-for-agency.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { orNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { heading, noticeTrailer, orNone, urlOrNone } from '@/mcp-server/tools/format-helpers.js';
+import { pageById } from '@/mcp-server/tools/page-by-id.js';
+import { applyReadLimit, readCaps, readLimit } from '@/mcp-server/tools/read-limits.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const listRoutesForAgency = tool('onebusaway_list_routes_for_agency', {
   title: 'List Routes for Agency',
   description:
-    "List all routes operated by an agency. Returns route IDs, short names, and descriptions. Use to enumerate an agency's full service before searching for a specific route. Get agencyId values from onebusaway_list_agencies.",
+    'Browse an agency’s routes in route ID order. Filter by route number, name or description when name search misses a route. Use nextOffset to continue. Get agencyId values from onebusaway_list_agencies.',
   annotations: { readOnlyHint: true, openWorldHint: false },
   input: z.object({
+    query: z
+      .string()
+      .optional()
+      .describe(
+        'Case-insensitive literal substring of short name, long name or description. Omit or send an empty string for all routes.',
+      ),
+    offset: z
+      .number()
+      .int()
+      .nonnegative()
+      .default(0)
+      .describe('Number of matching routes to skip. Use nextOffset to continue.'),
+    limit: readLimit(
+      z.number().positive(),
+      readCaps.agencyRoutes,
+      500,
+      `Maximum routes per page. Positive integer, default 500, applied cap ${readCaps.agencyRoutes}.`,
+      true,
+    ),
     agencyId: oneBusAwayIdSchema.describe(
       'Agency ID (e.g. "1" for Metro Transit, "40" for Sound Transit). Use onebusaway_list_agencies to discover IDs.',
     ),
@@ -40,14 +62,27 @@ export const listRoutesForAgency = tool('onebusaway_list_routes_for_agency', {
           })
           .describe('A transit route operated by this agency.'),
       )
-      .describe('All routes operated by this agency.'),
+      .describe('Matching routes on this page.'),
+    total: z
+      .number()
+      .describe('Number of matching routes received from OneBusAway before local pagination.'),
+    nextOffset: z
+      .number()
+      .optional()
+      .describe('Offset of the next page when more matching routes are available locally.'),
     limitExceeded: z
       .boolean()
       .describe(
-        'True if the upstream capped the route list — some routes were omitted. This endpoint has no pagination to retrieve them.',
+        'True if the upstream capped the route list — some routes were omitted. Local paging cannot retrieve the missing rows.',
       ),
   }),
   errors: [
+    {
+      reason: 'blank_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The query contains only whitespace.',
+      recovery: 'Omit query for the full list or supply a route number or name.',
+    },
     {
       reason: 'agency_not_found',
       code: JsonRpcErrorCode.NotFound,
@@ -69,54 +104,79 @@ export const listRoutesForAgency = tool('onebusaway_list_routes_for_agency', {
   // Agent-facing context: agency echo, route count, and empty-result guidance.
   enrichment: {
     agencyId: z.string().describe('Agency ID queried.'),
-    count: z.number().describe('Number of routes returned for this agency.'),
+    count: z.number().describe('Number of routes on this page.'),
     notice: z
       .string()
       .optional()
-      .describe(
-        'Guidance when no routes were found — verify the agency ID with onebusaway_list_agencies.',
-      ),
+      .describe('Applied limit, page guidance, empty results and upstream truncation.'),
   },
 
+  enrichmentTrailer: noticeTrailer,
+
   async handler(input, ctx) {
+    if (input.query && !input.query.trim()) throw ctx.fail('blank_query');
+    const query = input.query?.toLowerCase();
+    const notices: string[] = [];
+    const limit = applyReadLimit('limit', input.limit, readCaps.agencyRoutes, ctx, notices);
     const result = await getOneBusAwayService().listRoutesForAgency(input.agencyId, ctx);
+    const matches = query
+      ? result.routes.filter((route) =>
+          [route.shortName, route.longName, route.description].some((value) =>
+            value.toLowerCase().includes(query),
+          ),
+        )
+      : result.routes;
+    const { rows, total, nextOffset } = pageById(matches, (route) => route.id, input.offset, limit);
     ctx.log.info('listRoutesForAgency completed', {
       agencyId: input.agencyId,
-      count: result.routes.length,
+      count: rows.length,
+      total,
       limitExceeded: result.limitExceeded,
     });
-
-    ctx.enrich({ agencyId: input.agencyId, count: result.routes.length });
-    if (result.routes.length === 0) {
-      ctx.enrich.notice(
+    ctx.enrich({ agencyId: input.agencyId, count: rows.length });
+    if (query && !total) {
+      notices.push(
+        `No matches. OneBusAway returned ${result.routes.length} ${result.routes.length === 1 ? 'route' : 'routes'} before filtering. Try another query or omit it.`,
+      );
+    } else if (input.offset && !rows.length) {
+      notices.push('The returned route list is exhausted.');
+    } else if (!total && !result.limitExceeded) {
+      notices.push(
         `No routes found for agency ${input.agencyId}. Verify the agency ID with onebusaway_list_agencies.`,
       );
-    } else if (result.limitExceeded) {
-      ctx.enrich.notice(
-        'Results truncated upstream — some routes for this agency were omitted; this endpoint has no pagination to retrieve the rest.',
-      );
+    } else if (nextOffset !== undefined) {
+      notices.push(`Continue with offset=${nextOffset} and the same filters.`);
     }
-
-    return { routes: result.routes, limitExceeded: result.limitExceeded };
+    if (result.limitExceeded)
+      notices.push('Results truncated upstream. Local paging cannot retrieve omitted routes.');
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
+    return {
+      routes: rows,
+      total,
+      ...(nextOffset !== undefined && { nextOffset }),
+      limitExceeded: result.limitExceeded,
+    };
   },
 
   format: (result) => {
     const lines: string[] = [
       `**Routes:** ${result.routes.length} | **Limit exceeded:** ${result.limitExceeded}`,
     ];
+    lines.push(`**Total matches:** ${result.total}`);
+    if (result.nextOffset !== undefined) lines.push(`**nextOffset:** ${result.nextOffset}`);
     if (result.limitExceeded) {
-      lines.push('> Results truncated upstream — some routes omitted (no pagination available).');
+      lines.push('> Results truncated upstream — some routes omitted.');
     }
     if (result.routes.length === 0) {
-      lines.push('No routes found for this agency.');
+      lines.push('No routes on this page.');
       return [{ type: 'text', text: lines.join('\n') }];
     }
     for (const r of result.routes) {
-      lines.push(`\n## ${r.shortName}${r.longName ? ` — ${r.longName}` : ''}`);
-      lines.push(`**ID:** ${r.id} | **Type:** ${r.type}`);
+      lines.push('', heading('##', `${r.shortName}${r.longName ? ` — ${r.longName}` : ''}`));
+      lines.push(`**ID:** ${inline(r.id)} | **Type:** ${r.type}`);
       lines.push(`**Description:** ${orNone(r.description)}`);
       lines.push(`**Color:** ${orNone(r.color, (c) => `#${c}`)}`);
-      lines.push(`**Schedule URL:** ${orNone(r.url)}`);
+      lines.push(`**Schedule URL:** ${urlOrNone(r.url)}`);
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },

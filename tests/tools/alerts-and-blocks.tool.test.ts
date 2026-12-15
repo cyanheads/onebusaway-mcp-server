@@ -157,7 +157,7 @@ describe('getAlert', () => {
     expect(text).toContain('detour');
     expect(text).toContain('1_75404');
     // Every affects[] sub-field renders, with explicit "none" for absent scopes.
-    expect(text).toContain('agency:none route:1_100259 stop:none trip:none');
+    expect(text).toContain('agency:none route:1_100259 direction:none stop:none trip:none');
     expectContentParity(blocks, ALERT_FIXTURE);
   });
 

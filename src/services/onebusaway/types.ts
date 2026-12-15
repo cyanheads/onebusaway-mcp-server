@@ -74,6 +74,7 @@ export interface Situation {
 
 export interface SituationAffect {
   agencyId?: string;
+  directionId?: string;
   routeId?: string;
   stopId?: string;
   tripId?: string;
@@ -161,13 +162,22 @@ export type StopSelection = StopSelectors & SelectionCounts;
 // --- Arrivals ---
 
 export interface ArrivalEntry {
+  arrivalEnabled: boolean | null;
+  departureEnabled: boolean | null;
+  lastKnownLocation: Position | null;
+  lastLocationUpdateTime: number | null;
   predicted: boolean;
   predictedArrivalTime: number | null;
+  predictedDepartureTime: number | null;
   routeId: string;
   routeShortName: string;
-  scheduleDeviation: number;
+  scheduleDeviation: number | null;
   scheduledArrivalTime: number;
+  scheduledDepartureTime: number | null;
+  serviceDateMs: number | null;
   situationIds: string[];
+  status: string | null;
+  stopSequence: number | null;
   stopsAway: number | null;
   tripHeadsign: string;
   tripId: string;
@@ -182,6 +192,7 @@ export interface ArrivalsResult {
   stopId: string;
   stopName: string;
   timezone: string;
+  unresolvedSituationIds: string[];
 }
 
 // --- Stop context ---
@@ -213,12 +224,15 @@ export interface TripStatus {
   activeTripId: string | null;
   blockTripSequence: number | null;
   closestStop: string | null;
-  lastUpdateTime: number;
+  lastKnownLocation: Position | null;
+  lastLocationUpdateTime: number | null;
+  lastUpdateTime: number | null;
   nextStop: string | null;
   phase: string;
   position: Position | null;
   predicted: boolean;
-  scheduleDeviation: number;
+  scheduleDeviation: number | null;
+  status: string | null;
   vehicleId: string | null;
 }
 
@@ -238,6 +252,7 @@ export interface TripResult {
 // --- Vehicles ---
 
 export interface VehicleEntry {
+  lastLocationUpdateTime: number | null;
   lastUpdateTime: number;
   nextStop: string | null;
   orientation: number | null;
@@ -247,6 +262,8 @@ export interface VehicleEntry {
   routeId: string | null;
   routeShortName: string | null;
   scheduleDeviation: number | null;
+  serviceDateMs: number | null;
+  status: string | null;
   tripHeadsign: string | null;
   tripId: string | null;
   vehicleId: string;
@@ -289,6 +306,7 @@ export interface RouteScheduleStopTime {
 }
 
 export interface RouteScheduleTrip {
+  directionId: string | null;
   serviceId: string;
   stops: RouteScheduleStopTime[];
   /** A missing upstream sequence is distinct from an explicitly empty one. */

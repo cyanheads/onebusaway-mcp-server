@@ -5,7 +5,14 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { fmtTimeSec, formatEpoch } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import {
+  fmtTimeSec,
+  formatEpoch,
+  heading,
+  noticeTrailer,
+  orNone,
+} from '@/mcp-server/tools/format-helpers.js';
 import {
   checkTripSelectors,
   renderSelection,
@@ -22,6 +29,12 @@ const tripFields = {
       'Exact trip ID for onebusaway_get_trip or for retrieving this sequence with includeStopTimes.',
     ),
   tripHeadsign: z.string().describe('Destination sign text.'),
+  directionId: z
+    .string()
+    .nullable()
+    .describe(
+      'Direction used to group trips, from the schedule grouping or trip reference. Null when unknown.',
+    ),
   serviceId: z.string().describe('Service calendar ID.'),
 };
 const stopFields = {
@@ -170,6 +183,8 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
     notice: z.string().optional().describe('Guidance for empty results or missing stop sequences.'),
   },
 
+  enrichmentTrailer: noticeTrailer,
+
   async handler(input, ctx) {
     const { uncertainTripIds, ...result } = await getOneBusAwayService().getScheduleForRoute(
       {
@@ -235,31 +250,35 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
   format: (result) => {
     const serviceDateStr = formatEpoch(result.serviceDateMs, result.timezone, 'date');
     const lines: string[] = [
-      `## Schedule for Route ${result.routeShortName} (${result.routeId})`,
-      `**Timezone:** ${result.timezone}`,
+      heading('##', `Schedule for Route ${result.routeShortName} (${result.routeId})`),
+      `**Timezone:** ${inline(result.timezone)}`,
       `**Service date:** ${serviceDateStr} (${result.serviceDateMs})`,
       `**Trips:** ${result.trips.length}`,
     ];
     if (result.selection) lines.push(renderSelection(result.selection));
     for (const t of result.trips) {
-      lines.push(`\n### Trip ${t.tripId} → ${t.tripHeadsign} (serviceId: ${t.serviceId})`);
+      lines.push(
+        '',
+        heading('###', `Trip ${t.tripId} → ${t.tripHeadsign} (serviceId: ${t.serviceId})`),
+      );
+      lines.push(`**Direction ID:** ${orNone(t.directionId)}`);
       if ('stops' in t) {
         const first = t.stops[0];
         const last = t.stops.at(-1);
         if (first && last) {
           lines.push(
-            `Departs ${first.stopName} at ${clock(first.departureTime, false)}, arrives ${last.stopName} at ${clock(last.arrivalTime, false)} — ${t.stops.length} stops`,
+            `Departs ${inline(first.stopName)} at ${clock(first.departureTime, false)}, arrives ${inline(last.stopName)} at ${clock(last.arrivalTime, false)} — ${t.stops.length} stops`,
           );
         } else lines.push('No stop times listed.');
         for (const s of t.stops) {
           lines.push(
-            `- ${clock(s.arrivalTime)} ${s.stopName} (${s.stopId}) dep ${clock(s.departureTime)}`,
+            `- ${clock(s.arrivalTime)} ${inline(s.stopName)} (${inline(s.stopId)}) dep ${clock(s.departureTime)}`,
           );
         }
       } else if (t.firstStop && t.lastStop) {
         const { firstStop: first, lastStop: last } = t;
         lines.push(
-          `Departs ${first.stopName} (${first.stopId}) at ${clock(first.departureTime)}, arrives ${last.stopName} (${last.stopId}) at ${clock(last.arrivalTime)} — ${t.stopCount} ${t.stopCount === 1 ? 'stop' : 'stops'}`,
+          `Departs ${inline(first.stopName)} (${inline(first.stopId)}) at ${clock(first.departureTime)}, arrives ${inline(last.stopName)} (${inline(last.stopId)}) at ${clock(last.arrivalTime)} — ${t.stopCount} ${t.stopCount === 1 ? 'stop' : 'stops'}`,
         );
       } else {
         lines.push(

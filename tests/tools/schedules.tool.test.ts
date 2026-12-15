@@ -68,6 +68,7 @@ const ROUTE_SCHEDULE = {
   trips: [
     {
       tripId: 'trip_abc',
+      directionId: '0',
       tripHeadsign: 'Downtown Seattle',
       serviceId: 'svc_weekday',
       stops: [
@@ -233,7 +234,7 @@ describe('getScheduleForStop', () => {
     await getScheduleForStop.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
     expect(enrichment.routeCount).toBe(0);
-    expect(enrichment.notice).toMatch(/no scheduled departures/i);
+    expect(enrichment.notice).toMatch(/no scheduled stop times/i);
   });
 
   it('echoes date in enrichment when provided', async () => {
@@ -287,12 +288,37 @@ describe('getScheduleForStop', () => {
     // departure times shown as HH:MM alongside raw ms
     expect(text).toMatch(/\d{2}:\d{2}/);
     expect(text).toContain(DEP_TIME_1.toString());
+    expect(text).toContain('(2 stop times)');
   });
 });
 
 // ---- getScheduleForRoute ----
 
 describe('getScheduleForRoute', () => {
+  it.each([true, false])(
+    'shows direction even when includeStopTimes is %s',
+    async (includeStopTimes) => {
+      const trip = ROUTE_SCHEDULE.trips[0]!;
+      mockService.getScheduleForRoute.mockResolvedValue({
+        ...ROUTE_SCHEDULE,
+        trips: [trip, { ...trip, tripId: 'other', directionId: null }],
+      });
+      const result = await runToolContract(getScheduleForRoute, {
+        routeId: '1_100259',
+        includeStopTimes,
+      });
+      expect(result.structuredContent).toMatchObject({
+        trips: [{ directionId: '0' }, { directionId: null }],
+      });
+      const text = result.content
+        .filter((block) => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n');
+      expect(text).toContain('**Direction ID:** 0');
+      expect(text).toContain('**Direction ID:** none');
+    },
+  );
+
   it('wires exact trip selection and renders counts through the production contract', async () => {
     const selection = { tripId: 'trip_abc', total: 8, returned: 1 };
     mockService.getScheduleForRoute.mockResolvedValue({ ...ROUTE_SCHEDULE, selection });

@@ -80,6 +80,7 @@ describe('findStops edge cases', () => {
 
   it('handles stop with multiple routes in format output', () => {
     const manyRoutes = {
+      distanceMeters: 0,
       id: '1_99999',
       code: '99999',
       name: 'Busy Hub Stop',
@@ -103,6 +104,7 @@ describe('findStops edge cases', () => {
 
   it('formats stop with empty routeIds as "none"', () => {
     const stopNoRoutes = {
+      distanceMeters: 0,
       id: '1_99001',
       code: '99001',
       name: 'Isolated Stop',
@@ -121,6 +123,7 @@ describe('findStops edge cases', () => {
 
   it('formats NOT_ACCESSIBLE wheelchair status', () => {
     const notAccessible = {
+      distanceMeters: 0,
       id: '1_99002',
       code: '99002',
       name: 'Inaccessible Stop',
@@ -247,6 +250,17 @@ describe('listAgencies edge cases', () => {
 // ---- getArrivals edge cases ----
 
 describe('getArrivals edge cases', () => {
+  const unavailable = {
+    serviceDateMs: null,
+    stopSequence: null,
+    status: null,
+    arrivalEnabled: null,
+    departureEnabled: null,
+    scheduledDepartureTime: null,
+    predictedDepartureTime: null,
+    lastKnownLocation: null,
+    lastLocationUpdateTime: null,
+  };
   it('reports zero sequence offset without locating the vehicle', () => {
     const atStop = {
       timezone: 'UTC',
@@ -255,6 +269,7 @@ describe('getArrivals edge cases', () => {
       currentTime: NOW_MS,
       arrivals: [
         {
+          ...unavailable,
           routeShortName: '44',
           tripHeadsign: 'Downtown',
           predicted: true,
@@ -283,6 +298,7 @@ describe('getArrivals edge cases', () => {
       currentTime: NOW_MS,
       arrivals: [
         {
+          ...unavailable,
           routeShortName: '44',
           tripHeadsign: 'Downtown',
           predicted: true,
@@ -311,6 +327,7 @@ describe('getArrivals edge cases', () => {
       currentTime: NOW_MS,
       arrivals: [
         {
+          ...unavailable,
           routeShortName: '44',
           tripHeadsign: 'Downtown',
           predicted: false,
@@ -340,6 +357,7 @@ describe('getArrivals edge cases', () => {
       currentTime: NOW_MS,
       arrivals: [
         {
+          ...unavailable,
           routeShortName: '44',
           tripHeadsign: 'Downtown',
           predicted: true,
@@ -379,6 +397,7 @@ describe('getArrivals edge cases', () => {
       currentTime: NOW_MS,
       arrivals: [
         {
+          ...unavailable,
           routeShortName: '44',
           tripHeadsign: 'Downtown',
           predicted: true,
@@ -403,8 +422,10 @@ describe('getArrivals edge cases', () => {
 // ---- getVehicles edge cases ----
 
 describe('getVehicles edge cases', () => {
+  const unavailable = { serviceDateMs: null, status: null, lastLocationUpdateTime: null };
   it('formats vehicle with large schedule deviation', () => {
     const veryLate = {
+      ...unavailable,
       vehicleId: 'bus_9999',
       tripId: 'trip_xyz',
       routeId: '1_100259',
@@ -423,6 +444,7 @@ describe('getVehicles edge cases', () => {
         timezone: 'UTC',
         omittedWithoutPosition: 0,
         vehicles: [veryLate],
+        total: 1,
         limitExceeded: false,
       })[0] as { text: string }
     ).text;
@@ -431,6 +453,7 @@ describe('getVehicles edge cases', () => {
 
   it('formats multiple vehicles from same agency', () => {
     const v1 = {
+      ...unavailable,
       vehicleId: 'bus_001',
       tripId: 'trip_A',
       routeId: '1_100259',
@@ -445,6 +468,7 @@ describe('getVehicles edge cases', () => {
       predicted: true,
     };
     const v2 = {
+      ...unavailable,
       vehicleId: 'bus_002',
       tripId: 'trip_B',
       routeId: '1_100262',
@@ -463,6 +487,7 @@ describe('getVehicles edge cases', () => {
         timezone: 'UTC',
         omittedWithoutPosition: 0,
         vehicles: [v1, v2],
+        total: 2,
         limitExceeded: false,
       })[0] as { text: string }
     ).text;
@@ -473,6 +498,7 @@ describe('getVehicles edge cases', () => {
 
   it('formats vehicle with early deviation', () => {
     const v = {
+      ...unavailable,
       vehicleId: 'bus_100',
       tripId: null,
       routeId: null,
@@ -491,6 +517,7 @@ describe('getVehicles edge cases', () => {
         timezone: 'UTC',
         omittedWithoutPosition: 0,
         vehicles: [v],
+        total: 1,
         limitExceeded: false,
       })[0] as { text: string }
     ).text;
@@ -502,6 +529,7 @@ describe('getVehicles edge cases', () => {
 // ---- getTrip edge cases ----
 
 describe('getTrip edge cases', () => {
+  const unavailable = { status: null, lastKnownLocation: null, lastLocationUpdateTime: null };
   it('formats trip with active situation IDs', () => {
     const tripWithAlerts = {
       timezone: 'UTC',
@@ -512,6 +540,7 @@ describe('getTrip edge cases', () => {
       tripHeadsign: 'Downtown',
       blockId: null,
       status: {
+        ...unavailable,
         activeTripId: 'trip_abc',
         blockTripSequence: 0,
         phase: 'in_progress',
@@ -541,6 +570,7 @@ describe('getTrip edge cases', () => {
       tripHeadsign: 'Downtown',
       blockId: null,
       status: {
+        ...unavailable,
         activeTripId: null,
         blockTripSequence: null,
         phase: 'layover_before',
@@ -585,6 +615,7 @@ describe('getTrip edge cases', () => {
       tripHeadsign: 'Terminus',
       blockId: null,
       status: {
+        ...unavailable,
         activeTripId: 'trip_big',
         blockTripSequence: 0,
         phase: 'in_progress',
@@ -863,6 +894,7 @@ describe('getScheduleForRoute edge cases', () => {
       trips: [
         {
           tripId: 'trip_empty',
+          directionId: null,
           tripHeadsign: 'Downtown',
           serviceId: 'svc_weekend',
           stops: [],
@@ -883,6 +915,7 @@ describe('getScheduleForRoute edge cases', () => {
       serviceDateMs: NOW_MS,
       trips: Array.from({ length: 5 }, (_, i) => ({
         tripId: `trip_${i}`,
+        directionId: '0',
         tripHeadsign: 'Downtown',
         serviceId: 'svc_weekday',
         stops: [
@@ -1001,7 +1034,11 @@ describe('listRoutesForAgency edge cases', () => {
       url: 'https://example.com/route/44',
     };
     const text = (
-      listRoutesForAgency.format!({ routes: [routeWithColor], limitExceeded: false })[0] as {
+      listRoutesForAgency.format!({
+        routes: [routeWithColor],
+        total: 1,
+        limitExceeded: false,
+      })[0] as {
         text: string;
       }
     ).text;

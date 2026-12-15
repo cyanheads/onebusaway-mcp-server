@@ -477,6 +477,10 @@ it('getStopContext advertises the same input schema as getArrivals (#24)', () =>
 it.each([
   { definition: findStops, field: 'radius', cap: 1600, args: { lat: 47.6, lon: -122.3 } },
   { definition: findRoutes, field: 'radius', cap: 1600, args: { lat: 47.6, lon: -122.3 } },
+  { definition: findStops, field: 'maxCount', cap: 250, args: { lat: 47.6, lon: -122.3 } },
+  { definition: findRoutes, field: 'maxCount', cap: 50, args: { lat: 47.6, lon: -122.3 } },
+  { definition: listRoutesForAgency, field: 'limit', cap: 4000, args: { agencyId: '1' } },
+  { definition: getVehicles, field: 'limit', cap: 2500, args: { agencyId: '1' } },
   { definition: searchStops, field: 'maxCount', cap: 3500, args: { query: 'University' } },
   { definition: searchRoutes, field: 'maxCount', cap: 6000, args: { query: '44' } },
   { definition: getArrivals, field: 'minutesBefore', cap: 60, args: { stopId: '1_570' } },
@@ -492,6 +496,39 @@ it.each([
       ...args,
       [field]: cap + 1,
     });
+  },
+);
+
+it.each([
+  { definition: searchStops, args: { query: 'St' } },
+  { definition: searchRoutes, args: { query: '44' } },
+  { definition: listRoutesForAgency, args: { agencyId: '1' } },
+  { definition: getVehicles, args: { agencyId: '1' } },
+])('$definition.name accepts whole nonnegative offsets only', async ({ definition, args }) => {
+  expect(wireProperty(definition.input, 'offset')).toMatchObject({
+    type: 'integer',
+    minimum: 0,
+    default: 0,
+  });
+  for (const offset of [-1, 0.5]) {
+    await expectSchemaRejection(definition, { ...args, offset });
+  }
+});
+
+it.each([
+  { definition: findStops, field: 'maxCount', defaultSize: 100, args: { lat: 47, lon: -122 } },
+  { definition: findRoutes, field: 'maxCount', defaultSize: 10, args: { lat: 47, lon: -122 } },
+  { definition: listRoutesForAgency, field: 'limit', defaultSize: 500, args: { agencyId: '1' } },
+  { definition: getVehicles, field: 'limit', defaultSize: 100, args: { agencyId: '1' } },
+])(
+  '$definition.name advertises a positive $field and accepts over-cap reads for clamping',
+  async ({ definition, field, defaultSize, args }) => {
+    const schema = wireProperty(definition.input, field);
+    expect(schema).toMatchObject({ type: 'integer', default: defaultSize });
+    expect(schema).not.toHaveProperty('maximum');
+    expect(definition.input.safeParse({ ...args, [field]: 5000 }).success).toBe(true);
+    for (const value of [0, -1, 1.5])
+      await expectSchemaRejection(definition, { ...args, [field]: value });
   },
 );
 

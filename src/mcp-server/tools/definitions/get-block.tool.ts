@@ -5,7 +5,8 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { fmtTimeSec, listOrNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { fmtTimeSec, heading, listOrNone } from '@/mcp-server/tools/format-helpers.js';
 import {
   checkTripSelectors,
   renderSelection,
@@ -182,7 +183,7 @@ export const getBlock = tool('onebusaway_get_block', {
 
   format: (result) => {
     const lines: string[] = [
-      `## Block ${result.blockId}`,
+      heading('##', `Block ${result.blockId}`),
       '**First returned configuration** (service IDs are calendar conditions)',
       `**Trips:** ${result.trips.length}`,
       `**Active service IDs:** ${listOrNone(result.activeServiceIds)}`,
@@ -217,9 +218,9 @@ export const getBlock = tool('onebusaway_get_block', {
         const last = t.blockStopTimes[t.blockStopTimes.length - 1];
         const startTime = first ? fmtTimeSec(first.departureTime) : 'N/A';
         const endTime = last ? fmtTimeSec(last.arrivalTime) : 'N/A';
-        lines.push(`\n### Trip ${i + 1}: ${t.tripId}`);
+        lines.push('', heading('###', `Trip ${i + 1}: ${t.tripId}`));
         lines.push(
-          `**Route:** ${t.routeShortName ?? 'unknown'} | **Route ID:** ${t.routeId ?? 'unknown'} | **Headsign:** ${t.tripHeadsign ?? 'unknown'}`,
+          `**Route:** ${inline(t.routeShortName ?? 'unknown')} | **Route ID:** ${inline(t.routeId ?? 'unknown')} | **Headsign:** ${inline(t.tripHeadsign ?? 'unknown')}`,
         );
         lines.push(`**Starts:** ${startTime} | **Ends:** ${endTime}`);
         lines.push(
@@ -230,7 +231,7 @@ export const getBlock = tool('onebusaway_get_block', {
           const pickup = bst.pickupType != null ? ` pickup:${bst.pickupType}` : '';
           const dropoff = bst.dropOffType != null ? ` dropoff:${bst.dropOffType}` : '';
           lines.push(
-            `- stopId:${bst.stopId} (${bst.stopName ?? 'unknown'}) arr ${fmtTimeSec(bst.arrivalTime)} [arrivalTime:${bst.arrivalTime}] dep ${fmtTimeSec(bst.departureTime)} [departureTime:${bst.departureTime}]${pickup}${dropoff}`,
+            `- stopId:${inline(bst.stopId)} (${inline(bst.stopName ?? 'unknown')}) arr ${fmtTimeSec(bst.arrivalTime)} [arrivalTime:${bst.arrivalTime}] dep ${fmtTimeSec(bst.departureTime)} [departureTime:${bst.departureTime}]${pickup}${dropoff}`,
           );
         }
       }

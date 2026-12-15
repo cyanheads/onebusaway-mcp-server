@@ -54,7 +54,7 @@
     "ONEBUSAWAY_CLAMP_LIMITS": {
       "type": "string",
       "title": "Clamp Read Limits",
-      "description": "Reduce over-limit search counts, radii, and arrival windows to their caps. Blank uses true. Set false to reject them.",
+      "description": "Cap counts, page sizes, radii and arrival windows. Blank uses true. Set false to reject over-limit values.",
       "default": ""
     },
     "ONEBUSAWAY_RATE_LIMIT_REQUESTS": {

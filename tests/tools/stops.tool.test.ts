@@ -52,7 +52,7 @@ describe('findStops', () => {
       radius: 1601,
     } as never);
     expect(mockService.findStops).toHaveBeenCalledWith(
-      { lat: 47.6, lon: -122.3, radius: 1600 },
+      { lat: 47.6, lon: -122.3, radius: 1600, maxCount: 100 },
       expect.anything(),
     );
     expect(result.structuredContent).toMatchObject({
@@ -135,7 +135,7 @@ describe('findStops', () => {
   });
 
   it('formats stops with ID and wheelchair status', () => {
-    const output = { stops: [STOP_FIXTURE], limitExceeded: false };
+    const output = { stops: [{ ...STOP_FIXTURE, distanceMeters: 0 }], limitExceeded: false };
     const blocks = findStops.format!(output);
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('1_75403');
@@ -145,14 +145,14 @@ describe('findStops', () => {
   });
 
   it('shows truncation notice when limitExceeded', () => {
-    const output = { stops: [STOP_FIXTURE], limitExceeded: true };
+    const output = { stops: [{ ...STOP_FIXTURE, distanceMeters: 0 }], limitExceeded: true };
     const text = (findStops.format!(output)[0] as { text: string }).text;
     expect(text).toMatch(/truncated|narrow/i);
   });
 
   it('renders coordinates at exact precision with full content parity', () => {
     const output = {
-      stops: [{ ...STOP_FIXTURE, lat: 47.6586012, lon: -122.3146987 }],
+      stops: [{ ...STOP_FIXTURE, distanceMeters: 0, lat: 47.6586012, lon: -122.3146987 }],
       limitExceeded: false,
     };
     const content = findStops.format!(output);
@@ -256,7 +256,7 @@ describe('searchStops', () => {
     );
   });
 
-  it('dispatches an over-cap count at 3500 with refinement guidance', async () => {
+  it('dispatches an over-cap count at 3500 with continuation guidance', async () => {
     mockService.searchStops.mockResolvedValue({ stops: [STOP_FIXTURE], limitExceeded: true });
     const result = await runToolContract(searchStops, { query: 'University', maxCount: 3501 });
     expect(mockService.searchStops).toHaveBeenCalledWith(
@@ -270,7 +270,7 @@ describe('searchStops', () => {
       notice: expect.stringContaining('maxCount was reduced from 3501 to 3500.'),
     });
     const text = result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
-    expect(text).toContain('Refine the query');
+    expect(text).toContain('offset=1');
     expect(text).not.toMatch(/raise maxCount/i);
   });
   it('returns matching stops with limitExceeded flag', async () => {

@@ -4,6 +4,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
 
 /** GTFS selectors shared by route schedules and blocks. Blank trip IDs are omitted. */
 export const tripSelectorFields = {
@@ -31,7 +32,7 @@ export const tripSelectorFields = {
     ),
 };
 
-/** Stop selectors operate on individual departure rows in epoch milliseconds. */
+/** Stop selectors operate on scheduled stop times in epoch milliseconds. */
 export const stopSelectorFields = {
   routeId: z
     .string()
@@ -64,7 +65,7 @@ export const selectionCountFields = {
 /** Applied trip selectors and trip occurrence counts, present only when selection is used. */
 export const tripSelectionSchema = z.object({ ...tripSelectorFields, ...selectionCountFields });
 
-/** Applied stop selectors and departure-row counts, present only when selection is used. */
+/** Applied stop selectors and stop-time counts, present only when selection is used. */
 export const stopSelectionSchema = z.object({ ...stopSelectorFields, ...selectionCountFields });
 
 /** Enforce exclusive exact-trip selection and increasing bounds without changing the flat schema. */
@@ -118,6 +119,6 @@ export function checkStopSelectors(
 export function renderSelection(selection: Record<string, unknown>): string {
   return `**Selection:** ${Object.entries(selection)
     .filter(([key]) => key !== 'configurationCounts')
-    .map(([key, value]) => `${key}: ${value}`)
+    .map(([key, value]) => `${key}: ${inline(String(value))}`)
     .join(' | ')}`;
 }

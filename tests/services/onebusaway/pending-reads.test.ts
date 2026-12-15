@@ -13,6 +13,7 @@ import { getRoute } from '@/mcp-server/tools/definitions/get-route.tool.js';
 import { getScheduleForRoute } from '@/mcp-server/tools/definitions/get-schedule-for-route.tool.js';
 import { getStop } from '@/mcp-server/tools/definitions/get-stop.tool.js';
 import { listAgencies } from '@/mcp-server/tools/definitions/list-agencies.tool.js';
+import { searchRoutes } from '@/mcp-server/tools/definitions/search-routes.tool.js';
 import { searchStops } from '@/mcp-server/tools/definitions/search-stops.tool.js';
 import {
   disposeOneBusAwayService,
@@ -292,7 +293,7 @@ it('keeps block and stop schedule counts local to each caller', async () => {
 it.each([200, 404])('shares empty searches over HTTP %i', async (code) => {
   const service = setup();
   status = code;
-  payload = { data: null };
+  payload = { code: 404, data: null };
   const ctx = createMockContext();
   const search = () =>
     Promise.all([
@@ -307,6 +308,26 @@ it.each([200, 404])('shares empty searches over HTTP %i', async (code) => {
   }
   expect(requests).toHaveLength(2);
 });
+
+it.each([null, { data: null }, { code: 500 }])(
+  'rejects searches without results or a 404 signal (%j)',
+  async (response) => {
+    setup();
+    payload = response;
+    for (const tool of [searchRoutes, searchStops]) {
+      const read = () => runToolContract(tool, { query: 'Missing' });
+      for (const result of await Promise.all([read(), read()])) {
+        expect(result.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.ServiceUnavailable },
+        });
+        expect(result.content).toContainEqual(
+          expect.objectContaining({ text: expect.stringContaining('returned no data') }),
+        );
+      }
+    }
+    expect(requests).toHaveLength(2);
+  },
+);
 
 it('classifies a shared failure for both callers and drops the failed read', async () => {
   setup();

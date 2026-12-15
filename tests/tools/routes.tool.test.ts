@@ -146,7 +146,7 @@ describe('findRoutes', () => {
       radius: 1601,
     } as never);
     expect(mockService.findRoutes).toHaveBeenCalledWith(
-      { lat: 47.6, lon: -122.3, radius: 1600 },
+      { lat: 47.6, lon: -122.3, radius: 1600, maxCount: 10 },
       expect.anything(),
     );
     expect(result.structuredContent).toMatchObject({
@@ -170,6 +170,7 @@ describe('findRoutes', () => {
       expect.objectContaining({ radius: 500 }),
       ctx,
     );
+    expect(getEnrichment(ctx).notice).toMatch(/latSpan was ignored.*lonSpan.*500 m/);
   });
 
   it('formats routes with ID, agency, explicit-none color/url, and parity', () => {
@@ -326,7 +327,7 @@ describe('listRoutesForAgency', () => {
       color: null,
       url: null,
     };
-    const output = { routes: [routeRow], limitExceeded: false };
+    const output = { routes: [routeRow], total: 1, limitExceeded: false };
     const content = listRoutesForAgency.format!(output);
     const text = (content[0] as { text: string }).text;
     expect(text).toContain('1_100259');
@@ -341,7 +342,9 @@ describe('listRoutesForAgency', () => {
 
   it('formats empty list', () => {
     const text = (
-      listRoutesForAgency.format!({ routes: [], limitExceeded: false })[0] as { text: string }
+      listRoutesForAgency.format!({ routes: [], total: 0, limitExceeded: false })[0] as {
+        text: string;
+      }
     ).text;
     expect(text).toMatch(/no routes/i);
   });
@@ -357,7 +360,7 @@ describe('listRoutesForAgency', () => {
       url: null,
     };
     const text = (
-      listRoutesForAgency.format!({ routes: [routeRow], limitExceeded: true })[0] as {
+      listRoutesForAgency.format!({ routes: [routeRow], total: 1, limitExceeded: true })[0] as {
         text: string;
       }
     ).text;

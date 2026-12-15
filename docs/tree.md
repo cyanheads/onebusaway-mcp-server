@@ -1,6 +1,6 @@
 # onebusaway-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 00:38:24
+Generated on: 2026-12-15 05:46:27
 
 ```text
 onebusaway-mcp-server/
@@ -175,12 +175,15 @@ onebusaway-mcp-server/
 │   │       ├── alert-shared.ts
 │   │       ├── arrivals-shared.ts
 │   │       ├── format-helpers.ts
+│   │       ├── page-by-id.ts
 │   │       ├── read-limits.ts
 │   │       ├── schedule-selection.ts
-│   │       └── stop-shared.ts
+│   │       ├── stop-shared.ts
+│   │       └── telemetry.ts
 │   ├── services/
 │   │   └── onebusaway/
 │   │       ├── identifier.ts
+│   │       ├── invalid-upstream-request.ts
 │   │       ├── onebusaway-service.ts
 │   │       ├── route-schedule.ts
 │   │       └── types.ts
@@ -191,6 +194,7 @@ onebusaway-mcp-server/
 │   ├── fixtures/
 │   │   ├── arrivals-and-departures-1_570.json
 │   │   ├── load-fixture.helper.ts
+│   │   ├── onebusaway-replay.ts
 │   │   └── situation-1_94915.json
 │   ├── prompts/
 │   ├── resources/
@@ -204,22 +208,29 @@ onebusaway-mcp-server/
 │   │       ├── onebusaway-service.test.ts
 │   │       ├── pending-reads.test.ts
 │   │       └── upstream-error-classification.test.ts
-│   └── tools/
-│       ├── agencies.tool.test.ts
-│       ├── alerts-and-blocks.tool.test.ts
-│       ├── arrivals.tool.test.ts
-│       ├── edge-cases.tool.test.ts
-│       ├── error-contracts.tool.test.ts
-│       ├── format-parity.helper.ts
-│       ├── input-validation.tool.test.ts
-│       ├── routes.tool.test.ts
-│       ├── schedules.tool.test.ts
-│       ├── security.tool.test.ts
-│       ├── stop-context.tool.test.ts
-│       ├── stops.tool.test.ts
-│       ├── tool-context.helper.ts
-│       ├── trip.tool.test.ts
-│       └── vehicles.tool.test.ts
+│   ├── tools/
+│   │   ├── agencies.tool.test.ts
+│   │   ├── alert-references.tool.test.ts
+│   │   ├── alerts-and-blocks.tool.test.ts
+│   │   ├── arrivals.tool.test.ts
+│   │   ├── discovery.tool.test.ts
+│   │   ├── edge-cases.tool.test.ts
+│   │   ├── error-contracts.tool.test.ts
+│   │   ├── format-parity.helper.ts
+│   │   ├── input-validation.tool.test.ts
+│   │   ├── markdown.tool.test.ts
+│   │   ├── page-by-id.test.ts
+│   │   ├── read-markdown.mjs
+│   │   ├── routes.tool.test.ts
+│   │   ├── schedules.tool.test.ts
+│   │   ├── security.tool.test.ts
+│   │   ├── stop-context.tool.test.ts
+│   │   ├── stops.tool.test.ts
+│   │   ├── telemetry.tool.test.ts
+│   │   ├── tool-context.helper.ts
+│   │   ├── trip.tool.test.ts
+│   │   └── vehicles.tool.test.ts
+│   └── index.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

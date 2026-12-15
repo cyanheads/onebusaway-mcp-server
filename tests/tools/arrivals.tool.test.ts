@@ -36,6 +36,15 @@ const ARRIVALS_RESULT = {
       predicted: true,
       predictedArrivalTime: NOW_MS + 180_000,
       scheduledArrivalTime: NOW_MS + 120_000,
+      scheduledDepartureTime: NOW_MS + 150_000,
+      predictedDepartureTime: NOW_MS + 210_000,
+      serviceDateMs: 1747983600000,
+      arrivalEnabled: true,
+      departureEnabled: true,
+      stopSequence: 4,
+      status: 'default',
+      lastKnownLocation: { lat: 47.65, lon: -122.32 },
+      lastLocationUpdateTime: NOW_MS - 30000,
       scheduleDeviation: 60,
       vehicleId: 'bus_1234',
       vehiclePosition: { lat: 47.6591234, lon: -122.3151234 },
@@ -46,6 +55,7 @@ const ARRIVALS_RESULT = {
     },
   ],
   situations: [],
+  unresolvedSituationIds: [],
 };
 
 describe('getArrivals', () => {
@@ -220,6 +230,7 @@ describe('getArrivals', () => {
           ...ARRIVALS_RESULT.arrivals[0]!,
           predicted: false,
           predictedArrivalTime: null,
+          predictedDepartureTime: null,
           vehicleId: null,
           vehiclePosition: null,
         },

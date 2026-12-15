@@ -11,7 +11,10 @@ import type { AddressInfo } from 'node:net';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { routeResource } from '@/mcp-server/resources/definitions/route.resource.js';
+import { stopResource } from '@/mcp-server/resources/definitions/stop.resource.js';
 import { getArrivals } from '@/mcp-server/tools/definitions/get-arrivals.tool.js';
+import { invalidUpstreamRequest } from '@/services/onebusaway/invalid-upstream-request.js';
 import {
   disposeOneBusAwayService,
   getOneBusAwayService,
@@ -40,6 +43,21 @@ beforeAll(async () => {
       return;
     }
     const status = Number(/\/(\d{3})\.json/.exec(req.url ?? '')?.[1]);
+    if (url.searchParams.get('key') === 'Dummy+echo') {
+      res.writeHead(status, { 'content-type': status === 502 ? 'text/html' : 'application/json' });
+      res.end(
+        status === 502
+          ? `<p>${req.url}</p>`
+          : JSON.stringify({
+              message: req.url,
+              fieldErrors: {
+                'Dummy+echo': ['Invalid'],
+                minutesAfter: ['Out of range', req.url, 'Dummy%2Becho', 'Dummy+echo'],
+              },
+            }),
+      );
+      return;
+    }
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(RESPONSES[status]));
   });
@@ -138,7 +156,64 @@ describe('classification of upstream failures (current behavior)', () => {
   });
 });
 
+it.each([400, 401, 429, 502, 503])(
+  'keeps HTTP %i diagnostics out of SDK error chains and both tool surfaces',
+  async (status) => {
+    initOneBusAwayService(config({ apiKey: 'Dummy+echo' }));
+    const stopId = String(status);
+    const result = await runToolContract(getArrivals, { stopId });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('Dummy');
+    if (status === 400) {
+      expect(JSON.stringify(result.structuredContent)).toContain('Out of range');
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining('minutesAfter') }),
+      );
+    }
+    disposeOneBusAwayService();
+    initOneBusAwayService(config({ apiKey: 'Dummy+echo' }));
+    const err = await caught(getOneBusAwayService().getArrivals({ stopId }, createMockContext()));
+    expect(err.cause).toBeUndefined();
+  },
+);
+
+it('keeps stop and route resource errors free of upstream diagnostics', async () => {
+  initOneBusAwayService(config({ apiKey: 'Dummy+echo' }));
+  const ctx = createMockContext();
+  const stop = await caught(Promise.resolve(stopResource.handler({ stopId: '400' }, ctx)));
+  const route = await caught(Promise.resolve(routeResource.handler({ routeId: '503' }, ctx)));
+  expect(stop.code).toBe(JsonRpcErrorCode.ValidationError);
+  expect(route.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+  for (const err of [stop, route]) {
+    expect(err.message).not.toContain('Dummy');
+    expect(err.cause).toBeUndefined();
+  }
+});
+
 describe('HTTP 400 from upstream (#30)', () => {
+  it.each([
+    null,
+    { fieldErrors: { route: 'unsupported' } },
+    { fieldErrors: { route: [' ', 'Dummy%2becho', 'Dummy+echo'], 'Dummy+echo': ['Invalid'] } },
+  ])('falls back to input guidance for unusable field errors (%j)', (body) => {
+    const error = invalidUpstreamRequest(body, 'Dummy+echo');
+    expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+    expect(error.message).toBe('OneBusAway rejected the request as invalid (400).');
+    expect(error.data).toMatchObject({
+      retryable: false,
+      recovery: { hint: expect.stringContaining('Check the supplied inputs') },
+    });
+  });
+
+  it('filters both query encodings of a credential and keeps unrelated reasons', () => {
+    const error = invalidUpstreamRequest(
+      { fieldErrors: { route: ['Dummy+echo', 'Dummy%20echo', 'Unknown route'] } },
+      'Dummy echo',
+    );
+    expect(error.message).not.toContain('Dummy');
+    expect(error.message).toContain('Unknown route');
+  });
+
   it.each([
     [
       'getArrivals',

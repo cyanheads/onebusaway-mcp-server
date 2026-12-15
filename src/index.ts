@@ -62,8 +62,10 @@ await createApp({
   prompts: [],
   skills: 'skills',
   instructions:
-    'OneBusAway provides stops, routes, arrivals, vehicles, alerts, and timetables for the configured instance (Puget Sound by default). Pass instance-specific raw IDs exactly as discovery tools return them. Use stop context for arrivals plus available alert detail, and follow notices for unresolved references. Carry arrival trip IDs into trip lookup and a non-null block ID into block lookup. Use geographic discovery or agency route listings when name search returns no results or fails. For stop codes, use onebusaway_find_stops with nearby coordinates and the code as query. Vehicle queries use the vehicle ID’s agency namespace, which can differ from the route agency. Requests share an upstream API-key budget; honor rate-limit retry guidance. See onebusaway-guide for selection and interpretation.',
+    'OneBusAway provides stops, routes, arrivals, vehicles, alerts, and timetables for the configured instance (Puget Sound by default). Pass instance-specific raw IDs exactly as discovery tools return them. Use stop context for arrivals plus available alert detail, and follow notices for unresolved references. Check cancellations and trip ends before suggesting a departure. Carry tripId and any non-null serviceDateMs from an arrival or vehicle into trip lookup and a non-null block ID into block lookup. Use geographic discovery or agency route listings when name search returns no results or fails. For stop codes, use onebusaway_find_stops with nearby coordinates and the code as query. Check the match distance. Vehicle queries use the vehicle ID’s agency namespace, which can differ from the route agency. To continue a page, pass nextOffset as offset with the same filters. Requests share an upstream API-key budget. Honor rate-limit retry guidance. See onebusaway-guide for selection and interpretation.',
   setup() {
+    // The SDK's own logger writes credential-bearing URLs directly to stdout.
+    if (process.env.DEBUG === 'true') delete process.env.DEBUG;
     const config = getServerConfig();
     if (!config.clampLimits) {
       for (const definition of [
@@ -71,6 +73,8 @@ await createApp({
         findRoutes,
         searchStops,
         searchRoutes,
+        listRoutesForAgency,
+        getVehicles,
         getArrivals,
         getStopContext,
       ]) {

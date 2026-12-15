@@ -7,21 +7,21 @@
 | Name | Description | Key Inputs | Annotations |
 |:-----|:------------|:-----------|:------------|
 | `onebusaway_get_arrivals` | Real-time arrivals and departures at a stop. Returns predicted and scheduled times, vehicle positions, schedule deviation, and any active service alerts. | `stopId`, `minutesBefore?` (0–60), `minutesAfter?` (0–240) | `readOnlyHint: true` |
-| `onebusaway_get_stop_context` | Stop details, real-time arrivals, and full detail for every service alert at the stop, from one upstream request. | `stopId`, `minutesBefore?` (0–60), `minutesAfter?` (0–240) | `readOnlyHint: true` |
+| `onebusaway_get_stop_context` | Stop details, arrivals and full details for resolved service alerts from one request. | `stopId`, `minutesBefore?` (0–60), `minutesAfter?` (0–240) | `readOnlyHint: true` |
 | `onebusaway_get_alert` | Full detail for one service alert (situation) by ID. | `situationId` | `readOnlyHint: true` |
 | `onebusaway_get_block` | Ordered trips and calendar conditions for the first configuration and every alternative. | `blockId`, `tripId?` or `departureFromSec?` / `departureBeforeSec?` | `readOnlyHint: true` |
-| `onebusaway_find_stops` | Find bus stops near a location or by stop code. Returns stop IDs, names, served routes, and wheelchair accessibility. | `lat`, `lon`, `radius?`, `query?` | `readOnlyHint: true` |
-| `onebusaway_find_routes` | Find transit routes near a location or search by name. Returns route IDs, short names, descriptions, and agency. | `lat`, `lon`, `radius?`, `latSpan?`, `lonSpan?`, `query?` | `readOnlyHint: true` |
+| `onebusaway_find_stops` | Find stops by location or code, including distance and coverage information. | `lat`, `lon`, `radius?`, `query?`, `maxCount?` | `readOnlyHint: true` |
+| `onebusaway_find_routes` | Find transit routes near a location or search by name. Returns route IDs, short names, descriptions, and agency. | `lat`, `lon`, `radius?`, `latSpan?`, `lonSpan?`, `query?`, `maxCount?` | `readOnlyHint: true` |
 | `onebusaway_get_stop` | Fetch details for a specific stop by ID. Returns name, coordinates, served routes, and wheelchair accessibility. | `stopId` | `readOnlyHint: true` |
 | `onebusaway_get_route` | Fetch details for a specific route by ID, including schedule URL and route color. | `routeId` | `readOnlyHint: true` |
-| `onebusaway_get_schedule_for_stop` | Departure schedule by route and direction, optionally selecting rows. | `stopId`, `date?` (`YYYY-MM-DD`), `routeId?`, `departureFromMs?`, `departureBeforeMs?` | `readOnlyHint: true` |
+| `onebusaway_get_schedule_for_stop` | Scheduled stop times by route and direction, including terminating trips. | `stopId`, `date?` (`YYYY-MM-DD`), `routeId?`, `departureFromMs?`, `departureBeforeMs?` | `readOnlyHint: true` |
 | `onebusaway_get_schedule_for_route` | Trip summaries by direction, optionally with full sequences. | `routeId`, `date?` (`YYYY-MM-DD`), `includeStopTimes?`, `tripId?` or `departureFromSec?` / `departureBeforeSec?` | `readOnlyHint: true` |
 | `onebusaway_get_trip` | Requested route, service date and stop sequence alongside the vehicle's live status. | `tripId`, `serviceDateMs?`, `includeSchedule?` | `readOnlyHint: true` |
-| `onebusaway_get_vehicles` | Real-time vehicle positions for an agency, optionally filtered to one route, with missing-position counts and counter-clockwise orientation from east. | `agencyId`, `routeId?` | `readOnlyHint: true` |
+| `onebusaway_get_vehicles` | Page vehicle positions and status by vehicle agency, optionally filtered to one route. | `agencyId`, `routeId?`, `limit?`, `offset?` | `readOnlyHint: true` |
 | `onebusaway_list_agencies` | List all transit agencies served by this OneBusAway instance, with agency IDs needed for other calls. | (none) | `readOnlyHint: true`, `openWorldHint: false` |
-| `onebusaway_list_routes_for_agency` | List all routes operated by an agency. | `agencyId` | `readOnlyHint: true`, `openWorldHint: false` |
-| `onebusaway_search_stops` | Search for stops by name. | `query`, `maxCount?` | `readOnlyHint: true` |
-| `onebusaway_search_routes` | Search for routes by name or number. Useful for resolving a route short name (e.g. "44") to a route ID. | `query`, `maxCount?` | `readOnlyHint: true` |
+| `onebusaway_list_routes_for_agency` | Filter and page an agency’s routes. | `agencyId`, `query?`, `limit?`, `offset?` | `readOnlyHint: true`, `openWorldHint: false` |
+| `onebusaway_search_stops` | Search for stops by name. | `query`, `maxCount?`, `offset?` | `readOnlyHint: true` |
+| `onebusaway_search_routes` | Search for routes by name or number. Useful for resolving a route short name (e.g. "44") to a route ID. | `query`, `maxCount?`, `offset?` | `readOnlyHint: true` |
 
 ### Resources
 
@@ -51,9 +51,9 @@ The server provides real-time arrivals, vehicle tracking, route/stop discovery, 
 - Read-only access to transit data: agencies, routes, stops, arrivals, vehicles, schedules, trip status
 - Multi-instance: configurable `ONEBUSAWAY_BASE_URL` (default: Puget Sound) and `ONEBUSAWAY_API_KEY` (default: `TEST`)
 - Real-time predictions: arrivals return both scheduled and predicted times with schedule deviation in seconds
-- Service alert passthrough: arrivals and trip status responses include active situation IDs and summaries when present
+- Service alert passthrough: arrivals include IDs and resolved summaries, trip details include IDs, and stop context returns resolved alert details
 - No trip planning — direct users to transitapp.com, Google Maps, or OpenTripPlanner
-- Rate limits: the Puget Sound instance rate-limits at ~20 req/min from a single IP; service should surface 429 with a retry hint
+- Rate limits: pace requests against the configured key budget and report the shared cooldown after HTTP 429
 
 ---
 
@@ -75,7 +75,7 @@ Overlapping metadata, discovery, block and schedule reads share a pending reques
 |:--------|:---------|:------------|
 | `ONEBUSAWAY_API_KEY` | No (defaults to `TEST`) | API key for the OneBusAway instance. `TEST` works on Puget Sound for development. |
 | `ONEBUSAWAY_BASE_URL` | No (defaults to Puget Sound) | Base URL of the OneBusAway instance. Override to target NYC (`https://bustime.mta.info`), Tampa (`https://api.tampa.onebusaway.org`), or a self-hosted instance. |
-| `ONEBUSAWAY_CLAMP_LIMITS` | No (defaults to `true`) | Clamp over-limit search counts, radii, and arrival windows. Set `false` to reject them before the upstream request. |
+| `ONEBUSAWAY_CLAMP_LIMITS` | No (defaults to `true`) | Clamp over-limit search counts, page sizes, radii and arrival windows. Set `false` to reject them before the upstream request. |
 | `ONEBUSAWAY_RATE_LIMIT_REQUESTS` | No (defaults to `20`) | Upstream requests allowed per window, shared by all callers. |
 | `ONEBUSAWAY_RATE_LIMIT_WINDOW_MS` | No (defaults to `60000`) | Width of the sliding rate window, in ms. |
 | `ONEBUSAWAY_RATE_LIMIT_MAX_WAIT_MS` | No (defaults to `45000`) | Longest a call waits for a slot before failing as `rate_limited`, in ms. |
@@ -105,7 +105,7 @@ Not every operation becomes a tool. Operations used only for resolution (e.g., `
 3. Discovery tools: `onebusaway_list_agencies`, `onebusaway_find_stops`, `onebusaway_find_routes`
 4. Search tools: `onebusaway_search_stops`, `onebusaway_search_routes`
 5. Entity fetch tools: `onebusaway_get_stop`, `onebusaway_get_route`
-6. Real-time tools: `onebusaway_get_arrivals`, `onebusaway_get_trip`, `onebusaway_get_vehicles`
+6. Real-time tools: `onebusaway_get_arrivals`, `onebusaway_get_stop_context`, `onebusaway_get_alert`, `onebusaway_get_trip`, `onebusaway_get_block`, `onebusaway_get_vehicles`
 7. Schedule tools: `onebusaway_get_schedule_for_stop`, `onebusaway_get_schedule_for_route`
 8. Agency tools: `onebusaway_list_routes_for_agency`
 9. Resources: `onebusaway://stop/{stopId}`, `onebusaway://route/{routeId}`
@@ -116,11 +116,21 @@ Each step is independently testable.
 
 ## Tool Specifications
 
+### Shared response and error contracts
+
+`structuredContent` carries typed values. `content[]` renders the same information, preserving literal provider text and line breaks in Markdown. HTTP(S) URL fields become links with their original destinations. Relative and non-web targets remain literal. Missing values appear explicitly in text.
+
+The schemas below focus on domain fields. Collection counts describe delivered rows. Notices explain partial results and applied limits. A clamp reports both values, logs a warning and increments `onebusaway.input.clamped`. Strict mode advertises hard maxima and rejects over-limit inputs before dispatch.
+
+- HTTP 400 returns a non-retryable `ValidationError` with safe field errors when available. Otherwise the caller gets generic correction advice. Responses and logs omit raw SDK messages, bodies, causes and credentials.
+- HTTP 429 returns `rate_limited`. The shared cooldown doubles from 5 seconds to a maximum of 60 and resets on success. `data.retryAfter` reports remaining seconds rounded up. Queue rejections use their own projected wait.
+- Connection failures and HTTP 5xx return `ServiceUnavailable`. ID lookups preserve their specific not-found guidance. Name searches handle misses separately.
+
 ### `onebusaway_get_arrivals`
 
 The primary real-time tool — the most common agent query.
 
-**Description:** Real-time arrivals and departures at a stop. Returns scheduled and predicted arrivals, current vehicle deviation, vehicle positions, and active service alerts. Use the scheduled time when no prediction is available.
+**Description:** Real-time arrivals and departures at a stop. Check `status` for `CANCELED` or `cancelled` and `departureEnabled` for trip endings before suggesting a departure. Canceled rows retain their times and display a cancellation. Compare the predicted and scheduled times at this stop separately from the current vehicle deviation.
 
 **Input schema:**
 ```
@@ -129,7 +139,7 @@ minutesBefore: integer 0–60 (default 5) — Include arrivals that departed up 
 minutesAfter: integer 0–240 (default 35) — Include arrivals expected within the next N minutes. Longer horizons belong to onebusaway_get_schedule_for_stop.
 ```
 
-The arrival windows must be nonnegative integers. The caps apply before the upstream request to keep OneBusAway's window calculation within range. When clamping is enabled, each reduction reports the requested and applied values in a response notice and warning log, and increments the `onebusaway.input.clamped` counter. An empty window's notice suggests raising `minutesAfter` only while the applied value is below 240.
+An empty window's notice suggests raising `minutesAfter` only while the applied value is below 240.
 
 **Output schema:**
 ```
@@ -140,10 +150,19 @@ timezone: string — Validated queried-stop agency zone, otherwise UTC.
 arrivals: Array of:
   routeShortName: string
   tripHeadsign: string
-  predicted: boolean — true if GPS-tracked; false if schedule-only.
+  status: string | null — Raw arrival status, independent of the active vehicle’s trip.
+  serviceDateMs: number | null — This arrival’s service-day midnight, in Unix ms.
+  stopSequence: number | null — Zero-based visit index in the trip schedule. Repeated visits have separate indices.
+  arrivalEnabled: boolean | null — False at the first stop of the trip.
+  departureEnabled: boolean | null — False at the last stop of the trip.
+  predicted: boolean — Real-time prediction availability for this arrival.
   predictedArrivalTime: number | null — Unix ms; null if unpredicted.
   scheduledArrivalTime: number — Unix ms.
-  scheduleDeviation: number — Current vehicle deviation in seconds, positive when late and meaningful when predicted=true. The deviation at this stop is predicted minus scheduled arrival time when a prediction is present.
+  scheduledDepartureTime: number | null — Unix ms, including a supplied time at a terminus.
+  predictedDepartureTime: number | null — Positive Unix ms only when predicted and departure is not disabled.
+  scheduleDeviation: number | null — Active vehicle deviation in seconds, positive when late. Requires tripStatus.predicted and a supplied deviation.
+  lastKnownLocation: { lat: number, lon: number } | null — Last reported coordinates.
+  lastLocationUpdateTime: number | null — Last location report in Unix ms.
   vehicleId: string | null
   vehiclePosition: { lat: number, lon: number } | null
   stopsAway: number | null — Queried stop's block sequence minus the vehicle's next stop block sequence. Upstream can also report zero when the offset is unavailable.
@@ -163,7 +182,7 @@ situations: Array of: — Active service alerts on the stop itself and those ref
 { reason: 'rate_limited', code: RateLimited, retryable: true, when: 'No upstream request slot opened within the queue wait cap, or OneBusAway returned a rate limit response', recovery: 'Wait the seconds given in data.retryAfter, then retry.' }
 ```
 
-An upstream HTTP 400 on any tool surfaces as a non-retryable `ValidationError` carrying OneBusAway's field errors.
+Both arrival tools return resolved alerts once and list unresolved IDs once in `notice`, stop-level first, with `onebusaway_get_alert` guidance alongside any clamp or empty-window notice. Arrival-level IDs stay intact. No additional requests are made.
 
 **Annotations:** `readOnlyHint: true`
 
@@ -171,7 +190,7 @@ An upstream HTTP 400 on any tool surfaces as a non-retryable `ValidationError` c
 
 ### `onebusaway_get_stop_context`
 
-**Description:** Everything happening at a stop in one call: the stop's details, its real-time arrivals, and full detail for every service alert on the stop or on any arrival in the window — what `onebusaway_get_stop`, `onebusaway_get_arrivals`, and one `onebusaway_get_alert` per alert would return, from a single `arrivals-and-departures-for-stop` request.
+**Description:** Stop details, arrivals and full resolved alerts from one `arrivals-and-departures-for-stop` request.
 
 **Input schema:** identical to `onebusaway_get_arrivals` (`stopId`, `minutesBefore`, `minutesAfter`).
 
@@ -192,22 +211,28 @@ A referenced alert missing from the response's references is left out, and the `
 
 ---
 
+### Location searches
+
+Both location tools preserve provider order and the optional `outOfRange` flag. A true value points to `onebusaway_list_agencies` for coverage. Absence means unknown. An overflowing search can return different rows on each call, even zero rows after filtering. There is no offset. Raise `maxCount` below the cap or split the search area at the cap. Coverage, overflow, fallback and clamp notices can coexist.
+
 ### `onebusaway_find_stops`
 
-**Description:** Find bus stops near a location. Returns stops within a radius, each with ID, name, direction, served routes, and wheelchair boarding status. Use `stopId` values from results to fetch real-time arrivals. Optionally filter by stop code when you know the number on the bus stop sign.
+**Description:** Find bus stops near a location. Returns provider matches with distance, direction, served routes and wheelchair boarding status. Use `stopId` values from results to fetch real-time arrivals. Optionally filter by stop code when you know the number on the bus stop sign.
 
 **Input schema:**
 ```
 lat: number — Latitude of the search center.
 lon: number — Longitude of the search center.
-radius: number (default 300, cap 1600) — Positive search radius in meters.
-query: string? — Optional stop code filter (the number printed on the stop sign, e.g. "75403"). When provided, returns only stops matching this code within the radius.
+radius: number (default 300, cap 1600) — Positive half-side of the search square in meters.
+maxCount: positive integer (default 100, cap 250) — Requested candidate count.
+query: string? — Optional stop code filter (the number printed on the stop sign, e.g. "75403"). OneBusAway considers up to ten code candidates and can return the nearest outside the square. A notice identifies that fallback. Increasing maxCount cannot expand the code candidate set.
 ```
 
 **Output schema:**
 ```
 stops: Array of:
   id: string — Agency-prefixed stop ID (e.g. "1_75403").
+  distanceMeters: number — Rounded distance from the center. Square membership uses unrounded bounds on each axis.
   code: string — The stop code printed on the sign.
   name: string
   lat: number
@@ -216,7 +241,8 @@ stops: Array of:
   routeIds: string[] — IDs of routes that serve this stop.
   routes: Array of { id: string, shortName: string, agencyId: string } — Summaries for IDs with a route reference, in routeIds order.
   wheelchairBoarding: "ACCESSIBLE" | "NOT_ACCESSIBLE" | "UNKNOWN"
-limitExceeded: boolean — true if more stops exist beyond the returned set; narrow the radius.
+limitExceeded: boolean — Provider overflow.
+outOfRange?: boolean — Provider coverage signal.
 ```
 
 **Annotations:** `readOnlyHint: true`
@@ -231,7 +257,9 @@ limitExceeded: boolean — true if more stops exist beyond the returned set; nar
 ```
 lat: number
 lon: number
-radius: number (default 500, cap 1600) — Positive search radius in meters. Clamp mode reduces the radius only when the request uses it.
+radius: number (default 500, cap 1600) — Positive half-side of the search square in meters.
+maxCount: positive integer (default 10, cap 50) — Requested candidate count.
+latSpan, lonSpan: optional positive numbers — Full box height and width in degrees. Together they replace radius. A lone span is ignored with a notice naming both spans and the applied radius.
 query: string? — Filter by route name or number (e.g. "44" or "Link Light Rail").
 ```
 
@@ -247,6 +275,8 @@ routes: Array of:
   type: number — GTFS route type (3=bus, 1=metro, 2=rail, 4=ferry).
   color: string | null — Route brand color hex (without #).
   url: string | null — Agency schedule page URL.
+limitExceeded: boolean — Provider overflow.
+outOfRange?: boolean — Provider coverage signal.
 ```
 
 **Annotations:** `readOnlyHint: true`
@@ -317,7 +347,7 @@ url: string | null — Agency schedule page URL.
 
 ### `onebusaway_get_schedule_for_stop`
 
-**Description:** Full-day departure schedule for a stop. Lists every departure by route and direction for the specified date (defaults to today). Useful for planning or when real-time data isn't needed.
+**Description:** Scheduled stop times by route and direction. A trip ending here can still have a `scheduledDepartureTime`. Check `lastStop` in `onebusaway_get_schedule_for_route` for that trip and date. The stop timetable’s upstream flags describe block boundaries, so this tool omits them.
 
 **Input schema:**
 ```
@@ -344,10 +374,10 @@ routes: Array of:
     departures: Array of:
       scheduledDepartureTime: number — Unix ms.
       tripId: string — For follow-up onebusaway_get_trip calls.
-selection?: { routeId?, departureFromMs?, departureBeforeMs?, total, returned } — Departure counts before/after local selection.
+selection?: { routeId?, departureFromMs?, departureBeforeMs?, total, returned } — Stop-time counts before/after local selection.
 ```
 
-Selectors filter individual departure rows and remove empty directions/routes. With no selector, preserve the complete response and omit selection metadata; an empty match succeeds with a notice. Counts refer only to the single upstream response.
+Selectors filter individual stop times and remove empty directions/routes. With no selector, preserve the complete response and omit selection metadata; an empty match succeeds with a notice. Counts refer only to the single upstream response.
 
 **Error contract:**
 ```
@@ -382,6 +412,7 @@ trips: Array of:
   tripId: string — For follow-up onebusaway_get_trip calls.
   tripHeadsign: string
   serviceId: string
+  directionId: string | null — Trimmed grouping ID, then trip reference. Preserves "0" and stays null when unresolved in either projection.
   Default summary:
     stopCount: number | null
     firstStop: { stopId: string, stopName: string, departureTime: number | null } | null
@@ -406,12 +437,12 @@ Match the exact trip ID or any departure in the half-open interval before projec
 
 ### `onebusaway_get_trip`
 
-**Description:** The requested trip's route and schedule alongside the block's current vehicle status. Use `tripId` from `onebusaway_get_arrivals`.
+**Description:** The requested trip's route and schedule alongside the block's current vehicle status. Carry `tripId` and any non-null `serviceDateMs` from the same arrival or vehicle row.
 
 **Input schema:**
 ```
 tripId: string — Trip ID from an arrivals response or schedule lookup.
-serviceDateMs: non-negative integer? — Service date as Unix ms (midnight local time). Only needed when looking up a trip from a previous service day that hasn't yet cleared (e.g. an overnight trip that departed yesterday). If omitted, the API uses today.
+serviceDateMs: non-negative integer? — Service date as Unix ms (midnight local time). After midnight the service day may differ from the calendar date. Omitting it uses today.
 includeSchedule: boolean (default true) — Whether to include the full stop sequence with times.
 ```
 
@@ -428,18 +459,21 @@ status:
   activeTripId: string | null — Trip described by live status when identified upstream.
   blockTripSequence: number | null — Active trip sequence within the block when available. Zero is a valid sequence.
   phase: string — "in_progress" | "layover_before" | "layover_during" | etc.
-  predicted: boolean
-  position: { lat: number, lon: number } | null
-  scheduleDeviation: number — Seconds late (positive) or early (negative).
+  status: string | null — Raw status of the active trip, including cancellation.
+  predicted: boolean — Real-time prediction availability.
+  position: { lat: number, lon: number } | null — May be estimated.
+  lastKnownLocation: { lat: number, lon: number } | null
+  lastLocationUpdateTime: number | null — Last location report in Unix ms.
+  scheduleDeviation: number | null — Seconds late (positive) or early (negative) when predicted and available.
   nextStop: string | null — Stop ID of next stop.
   closestStop: string | null — Stop ID of closest stop.
   vehicleId: string | null
-  lastUpdateTime: number
+  lastUpdateTime: number | null — Last update of any kind in Unix ms. Missing and zero timestamps become null.
 schedule: Array of: { stopId: string, stopName: string, arrivalTime: number, departureTime: number, distanceAlongTripMeters: number } | null
 situations: string[] — Active situation IDs.
 ```
 
-The top-level trip ID and schedule refer to the requested trip. The live status can describe another trip in the same block, including when `includeSchedule` is false. A differing ID does not establish the relative order of the two trips.
+The top-level trip ID and schedule refer to the requested trip. The live status can describe another trip in the same block, including when `includeSchedule` is false. Only attribute cancellation to the requested trip when `activeTripId` matches it. A differing ID does not establish the relative order of the two trips.
 
 **Error contract:**
 ```
@@ -468,7 +502,7 @@ timezone: string — Common valid affected-scope zone, otherwise UTC.
 reason: string | null — TPEG reason code.
 severity: string | null
 consequenceMessage: string | null
-affects: Array of: { agencyId?, routeId?, stopId?, tripId? } — Empty-string fields upstream pads with are dropped.
+affects: Array of: { agencyId?, routeId?, directionId?, stopId?, tripId? } — Keep opposite directions separate, preserve "0" and omit blank direction IDs.
 consequences: Array of: { condition?, diversionStopIds? }
 activeWindows: Array of: { from?: number, to?: number } — Unix ms.
 url: string | null
@@ -525,36 +559,44 @@ Top-level fields always describe the first returned configuration; the endpoint 
 
 ### `onebusaway_get_vehicles`
 
-**Description:** Real-time positions of active vehicles for an agency. Optionally filter to a single route. Returns GPS coordinates, counter-clockwise orientation from east, schedule deviation, and current trip, with counts of records omitted for missing position coordinates.
+**Description:** Fetch a fresh snapshot, filter by route, sort by vehicle ID and page the positioned records. Vehicles can appear or disappear between requests, so pages can repeat or miss a vehicle.
 
 **Input schema:**
 ```
 agencyId: string — Agency namespace of the vehicle IDs to fetch. Obtain it from the prefix of a known vehicleId. It can differ from the route's operating agency.
 routeId: string? — Optional raw route ID. Filtering is an exact local match.
+limit: positive integer (default 100, cap 2500)
+offset: non-negative integer (default 0) — Matching vehicles to skip.
 ```
 
 **Output schema:**
 ```
 vehicles: Array of:
   vehicleId: string
+  status: string | null — Raw status from the vehicle record.
   tripId: string | null
+  serviceDateMs: number | null — From tripStatus only when its activeTripId supplies tripId.
   routeId: string | null
   routeShortName: string | null
   tripHeadsign: string | null
-  position: { lat: number, lon: number }
-  lastUpdateTime: number
+  position: { lat: number, lon: number } — May be estimated.
+  lastLocationUpdateTime: number | null — Location report time on the vehicle record in Unix ms.
+  lastUpdateTime: number — Last vehicle update of any kind in Unix ms.
   phase: string
   scheduleDeviation: number | null
   orientation: number | null — Counter-clockwise degrees from east (0=east, 90=north, 180=west, 270=south), not a compass bearing.
   nextStop: string | null
   predicted: boolean
-limitExceeded: boolean — Upstream capped the list; no pagination is available.
+count: number — Vehicles on this page.
+total: number — Matching vehicles with a position before paging.
+nextOffset?: number — Present only while more local matches remain.
+limitExceeded: boolean — Upstream truncation. Local pages cannot recover omitted vehicles.
 omittedWithoutPosition: number — Agency records lacking either latitude or longitude, before route filtering.
 omittedWithoutPositionOnRoute: number? — Omitted records whose current trip resolves to the requested route; present with a route filter.
 timezone: string — Validated requested-agency zone, otherwise UTC.
 ```
 
-The current trip is `tripStatus.activeTripId || vehicle.tripId || null`. Its reference alone supplies route and headsign metadata, so an unreferenced active trip retains its ID with null metadata. The route filter and route omission count use that same identity. Missing coordinates exclude a record from positions; zero coordinates remain valid, and status position is not substituted. Omission, upstream overflow, and empty-result notices are independent.
+The current trip is `tripStatus.activeTripId || vehicle.tripId || null`. Its reference alone supplies route and headsign metadata, so an unreferenced active trip retains its ID with null metadata. The route filter and route omission count use that same identity. Missing coordinates exclude a record from positions; zero coordinates remain valid, and status position is not substituted. Omission counts are independent of the page. A past-end page reports exhaustion while retaining the total and any omission or upstream overflow notices.
 
 **Error contract:**
 ```
@@ -581,6 +623,7 @@ agencies: Array of:
   timezone: string
   coverageCenter: { lat: number, lon: number }
   coverageSpan: { latSpan: number, lonSpan: number } — Full latitude and longitude widths in degrees.
+limitExceeded: boolean — Upstream overflow. This endpoint has no continuation.
 ```
 
 **Annotations:** `readOnlyHint: true`, `openWorldHint: false`
@@ -589,11 +632,14 @@ agencies: Array of:
 
 ### `onebusaway_list_routes_for_agency`
 
-**Description:** List all routes operated by an agency. Returns route IDs, short names, and descriptions. Use to enumerate an agency's full service before searching for a specific route.
+**Description:** Filter the returned agency inventory locally, sort by route ID and page the matches. A query with no matches reports the size of the received inventory. A page past the last match reports exhaustion.
 
 **Input schema:**
 ```
 agencyId: string — Agency ID from onebusaway_list_agencies.
+query: string? — Case-insensitive literal substring of short name, long name or description. Omit or send "" for all routes.
+limit: positive integer (default 500, cap 4000)
+offset: non-negative integer (default 0) — Matching routes to skip.
 ```
 
 **Output schema:**
@@ -606,16 +652,29 @@ routes: Array of:
   type: number — GTFS route type (3=bus, 1=metro, 2=rail, 4=ferry).
   color: string | null
   url: string | null
+count: number — Routes on this page.
+total: number — Matching routes in the upstream response before paging.
+nextOffset?: number — Present while more local matches remain, independent of upstream overflow.
+limitExceeded: boolean — Upstream truncation. Local paging cannot recover missing routes.
 ```
 
 **Error contract:**
 ```
+{ reason: 'blank_query', code: ValidationError, when: 'The query contains only whitespace.', recovery: 'Omit query for the full list or supply a route number or name.' }
 { reason: 'agency_not_found', code: NotFound, when: 'Agency ID does not exist on this instance', recovery: 'Use onebusaway_list_agencies to get valid agency IDs for this instance.' }
 ```
 
 **Annotations:** `readOnlyHint: true`, `openWorldHint: false`
 
 ---
+
+### Name search pagination
+
+Both name searches request a prefix of `offset + applied maxCount` in one call, then slice from `offset`. Deep pages fetch the full prefix. Positions may shift as the provider’s data changes. When overflow accompanies returned rows, pass `nextOffset` with the same query. It advances by the number of rows delivered, including repeated IDs.
+
+OneBusAway can filter a prefix after cutting it. An empty page with overflow has no continuation offset. Raise `maxCount` at that offset if possible, otherwise refine the query and start at zero. Without overflow an empty page means no matches at offset zero or exhaustion at a positive offset.
+
+HTTP 404, envelope code 404 and an empty list are successful misses. Missing data without a 404 signal returns `ServiceUnavailable`. A prefix above 2,147,483,647 fails before dispatch with `ValidationError` and reason `invalid_search_prefix`. Reduce the offset or page size, or refine the query.
 
 ### `onebusaway_search_stops`
 
@@ -624,7 +683,8 @@ routes: Array of:
 **Input schema:**
 ```
 query: string — Stop name fragment (e.g. "University Way").
-maxCount: positive integer (default 10, cap 3500) — Maximum results to request.
+maxCount: positive integer (default 10, cap 3500) — Maximum rows per page.
+offset: non-negative integer (default 0) — Delivered rows to skip.
 ```
 
 **Output schema:**
@@ -639,6 +699,7 @@ stops: Array of:
   routeIds: string[]
   routes: Array of { id: string, shortName: string, agencyId: string } — Summaries for IDs with a route reference, in routeIds order.
   wheelchairBoarding: "ACCESSIBLE" | "NOT_ACCESSIBLE" | "UNKNOWN"
+nextOffset?: number — Next position when the page advances and overflow is reported.
 limitExceeded: boolean — Upstream reports more matches than it returned.
 ```
 
@@ -653,7 +714,8 @@ limitExceeded: boolean — Upstream reports more matches than it returned.
 **Input schema:**
 ```
 query: string — Route name or number (e.g. "44" or "Link" or "Rapid Ride").
-maxCount: positive integer (default 10, cap 6000) — Maximum results to request.
+maxCount: positive integer (default 10, cap 6000) — Maximum rows per page.
+offset: non-negative integer (default 0) — Delivered rows to skip.
 ```
 
 **Output schema:**
@@ -666,10 +728,9 @@ routes: Array of:
   agencyId: string
   agencyName: string
   type: number — GTFS route type (3=bus, 1=metro, 2=rail, 4=ferry).
+nextOffset?: number — Next position when the page advances and overflow is reported.
 limitExceeded: boolean — Upstream reports more matches than it returned.
 ```
-
-Both search tools suggest refining the query when the applied count is already at its cap.
 
 **Annotations:** `readOnlyHint: true`
 
@@ -707,7 +768,7 @@ For "is my bus late?":
 | 1 | `onebusaway_get_arrivals` | Get a specific arrival's scheduled and predicted times |
 | 2 | `onebusaway_get_trip` (optional) | Deeper vehicle status if needed |
 
-Compare predicted and scheduled arrival times for the delay at the stop. Follow the arrival's trip ID to `onebusaway_get_trip` for vehicle progress and its `situationIds` to `onebusaway_get_alert` for alert detail.
+Compare predicted and scheduled arrival times for the delay at the stop. Follow the arrival's trip ID and available service date to `onebusaway_get_trip` for vehicle progress and its `situationIds` to `onebusaway_get_alert` for alert detail.
 
 For "what's happening at this stop?", use `onebusaway_get_stop_context` for the stop summary, arrivals, and alert details from one upstream request.
 
@@ -719,9 +780,7 @@ For "what's happening at this stop?", use `onebusaway_get_stop_context` for the 
 
 **Decision: use `onebusaway-sdk`.**
 
-The official TypeScript SDK (`onebusaway-sdk` on npm, Stainless-generated from an OpenAPI spec) covers all relevant endpoints, has full TS types, handles retries with exponential backoff by default (2 retries, with 429/408/500+ retried automatically), and supports `baseURL` override for multi-instance targeting. SDK retries are disabled (`maxRetries: 0`): every retry spends the shared API key's budget, so the service paces requests through a process-wide queue instead of retrying them (see Services).
-
-Direct HTTP would gain nothing here and lose the typed response shapes.
+The SDK provides typed methods and a configurable base URL. The service uses the SDK’s generic GET method for situation detail. SDK retries are disabled (`maxRetries: 0`) because each retry consumes a slot in the shared request budget.
 
 ### Multi-instance support
 
@@ -739,9 +798,9 @@ Location discovery takes coordinates and an optional filter, including the print
 
 **Decision: unified arrivals, separate schedule tools.**
 
-`onebusaway_get_arrivals` returns both predicted (real-time) and scheduled data in every response — the `predicted` boolean on each arrival tells the agent whether GPS is backing the estimate. This is the most important signal for a rider. Separate real-time/scheduled tools would fragment the primary use case ("when's the next bus?") and force the agent to decide up front whether GPS tracking matters.
+`predicted` indicates real-time prediction availability. A position can be extrapolated, so report `lastKnownLocation` and `lastLocationUpdateTime` separately. Zero location times and incomplete coordinates mean no report. Preserve zero coordinates and a predicted deviation of zero. Without a vehicle prediction, deviation is unknown.
 
-Schedule tools (`get_schedule_for_stop`, `get_schedule_for_route`) are separate because they serve a different goal — planning, not "right now" — and return full-day timetable data rather than a windowed departure list.
+The two schedule tools provide full-day timetables. Arrival flags identify the first and last visits of a trip, independent of pickup and drop-off rules. A missing flag leaves the boundary unknown.
 
 ### `arrivals-and-departures-for-location` endpoint
 
@@ -753,7 +812,7 @@ The SDK exposes `arrivalsAndDeparturesForLocation` which returns arrivals near a
 
 **Decision: omit.**
 
-Returns active trips near a location but the response shape is sparse (live probe confirmed zero trips returned near downtown Seattle with a 500m radius). The use case — "what buses are driving near me right now?" — is better served by `get_vehicles` (which returns all vehicles for an agency with full status) than a location-filtered trip list with thin data. Deferred.
+For route-wide tracking, use `onebusaway_get_vehicles` with a route filter. The location endpoint can return sparse trip data.
 
 ### Timezone and schedule-date semantics
 
@@ -765,7 +824,7 @@ Schedule markers remain exact upstream numbers. Stop `serviceDateMs` is the upst
 
 **Decision: inline situations into arrivals responses.**
 
-The OBA response for `arrivals-and-departures-for-stop` includes a `references.situations` block for active service alerts affecting the stop. Rather than requiring a separate alert lookup tool, the `onebusaway_get_arrivals` handler will join the referenced situations into the response body. This surfaces the most relevant information (delays, detours, stop changes) inline with the arrival data, saving a round trip and matching the mental model of "check arrivals + check alerts at once."
+The service joins stop and arrival situation IDs to `references.situations` once. Arrivals expose summaries. Stop context includes full alert details and retains direction-specific scope. Both tools name unresolved IDs for follow-up.
 
 ### Resources scope
 
@@ -784,11 +843,11 @@ OBA IDs use an `{agencyId}_{localId}` format (e.g. `1_75403` for Metro Transit s
 ## Known Limitations
 
 - **No trip planning.** OneBusAway does not include routing between origin and destination. Direct users to transitapp.com, Google Maps, or OpenTripPlanner for journey planning.
-- **Rate limits undocumented but enforced.** The Puget Sound instance enforces rate limits (observed: ~20 req/min per IP). The server will surface 429 with a retry hint. Production use of the TEST key should be replaced with a registered key.
-- **Predicted data requires GPS.** Many agencies report vehicles on schedule only. `predicted=false` arrivals are schedule-based estimates. `vehiclePosition` and `scheduleDeviation` are only meaningful when `predicted=true`.
+- **Shared request budget.** Use a registered key for production. Honor the reported cooldown across all callers sharing the instance.
+- **Location uncertainty.** A prediction or estimated position alone cannot establish when a vehicle last reported its location.
 - **Lookup IDs are instance-specific.** Tool arguments take raw IDs from discovery. Resource template variables are URI-decoded once by the framework before the same validation. Path IDs reject empty values, dot segments, control characters, percent signs, slashes, backslashes, query delimiters, and fragment delimiters. The service encodes accepted IDs once at the SDK boundary. Exact-match selectors compare raw values locally.
-- **Schedule data is static.** Schedule tools return GTFS static data. They do not reflect real-time service modifications (cancellations, added trips) unless the OBA instance has a GTFS-RT service alert feed configured.
-- **trips-for-location is sparse.** Live testing against the Puget Sound instance showed zero results from a 500m radius query near downtown Seattle. The endpoint is not exposed; use `get_vehicles` instead.
+- **Static schedules.** Timetables cannot confirm that a trip is operating. Check current arrivals and alerts.
+- **Sparse trip data.** Use `onebusaway_get_vehicles` for available positions within a vehicle agency.
 - **Shape/polyline data excluded.** Route and trip shape polylines are returned by some endpoints but are omitted from tool outputs — they're large encoded strings that consume context budget without adding decision-making value for an agent. Expose via `onebusaway_get_route` if a mapping use case emerges.
 
 ---
@@ -797,23 +856,23 @@ OBA IDs use an `{agencyId}_{localId}` format (e.g. `1_75403` for Metro Transit s
 
 ### Response envelope
 
-All endpoints return:
+A successful response typically uses this envelope.
 ```json
-{ "code": 200, "currentTime": 1779558930130, "data": { ... }, "text": "OK", "version": 2 }
+{ "code": 200, "currentTime": 1779558930130, "data": {}, "text": "OK", "version": 2 }
 ```
-Non-2xx codes map to errors: 400 (bad request), 401 (bad API key), 404 (not found), 500 (server error), 429 (rate limited — not in the standard OBA spec but enforced by the Puget Sound hosted instance).
+HTTP status and the envelope’s `code` are distinct. See the shared error contract and the special handling of name-search misses.
 
 ### References block
 
-Most responses include a `data.references` block with related entities (agencies, routes, stops, trips, situations) keyed by ID. The OBA SDK does not automatically join these; the service layer must manually resolve references from the `references` block into the tool response.
+Most responses include a `data.references` block with arrays of agencies, routes, stops, trips and situations that the service indexes by ID. The OBA SDK does not automatically join these; the service layer must manually resolve references from the `references` block into the tool response.
 
 ### Timestamps
 
-All times are Unix milliseconds (not seconds). Service dates (for grouping trips) are milliseconds since epoch at midnight local time. `currentTime` on each response can be used to compute countdown timers relative to predicted arrival times.
+Arrival and departure epochs, update times and service-day markers use Unix milliseconds. Use `currentTime` from either arrival tool for countdowns. Trip, route and block stop times use GTFS seconds from service-day midnight, including hours beyond 24.
 
 ### Stop ID format
 
-`{agencyId}_{stopCode}` — e.g. `1_75403` (Metro Transit stop 75403). Agency IDs on the Puget Sound instance: `1` (Metro Transit), `40` (Sound Transit), `3` (Pierce Transit), `29` (Community Transit), `19` (Intercity Transit), `95` (WA State Ferries), `20` (Kitsap Transit), `97` (Everett Transit).
+`{agencyId}_{localId}` — e.g. `1_75403`. Use the returned ID directly. A printed stop code need not equal the local ID. Agency IDs on the Puget Sound instance: `1` (Metro Transit), `40` (Sound Transit), `3` (Pierce Transit), `29` (Community Transit), `19` (Intercity Transit), `95` (WA State Ferries), `20` (Kitsap Transit), `97` (Everett Transit).
 
 ---
 
@@ -825,10 +884,10 @@ All times are Unix milliseconds (not seconds). Service dates (for grouping trips
 | 2026-05-23 | Disable SDK retries; use service-layer `withRetry` | Prevents double-retry and keeps retry behavior visible in framework telemetry. |
 | 2026-05-23 | Single startup config, no per-call `baseUrl` override | Per-call override is an SSRF vector with no real agent use case; multi-city use is a configuration concern, not a runtime concern. |
 | 2026-05-23 | Separate `_find_*` (location) and `_search_*` (name) tools | Inputs don't overlap; merging under a `mode` enum complicates the common case without benefit. |
-| 2026-05-23 | Unified arrivals tool (real-time + scheduled) | The agent's primary question — "when's the next bus?" — is answered by one call; `predicted` boolean distinguishes GPS-backed from schedule-only estimates. |
+| 2026-05-23 | Unified arrivals tool (real-time + scheduled) | The agent's primary question — "when's the next bus?" — is answered by one call; `predicted` distinguishes real-time predictions from schedule-only estimates. |
 | 2026-05-23 | Inline service alerts into arrivals response | Joining `references.situations` into the arrivals response saves a round trip and surfaces the most relevant operational information at the point of use. |
 | 2026-05-23 | Omit `arrivals-and-departures-for-location` | Flat multi-stop arrivals list is harder for agents to reason about; `find_stops` + `get_arrivals` is only marginally more work and produces cleaner output. |
-| 2026-05-23 | Omit `trips-for-location` | Live testing returned zero results; `get_vehicles` + route filter is a more reliable substitute. |
+| 2026-05-23 | Omit `trips-for-location` | Use `get_vehicles` with a route filter for positioned vehicles. |
 | 2026-05-23 | Omit shape/polyline data | Large encoded strings with no decision-making value for an agent; can be added later if a mapping use case emerges. |
 | 2026-05-23 | Stop + route resources only | Stop/route metadata is stable and ID-addressable; trip/vehicle state changes too fast for cacheable resources. |
 | 2026-09-19 | Pace upstream requests through a process-wide queue instead of retrying | One API key is shared by every caller; a retry spends the same budget that is already exhausted. Supersedes the `withRetry` entry above. |

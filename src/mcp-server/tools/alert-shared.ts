@@ -6,7 +6,14 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { formatEpoch, listOrNone, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import {
+  formatEpoch,
+  heading,
+  listOrNone,
+  orNone,
+  urlOrNone,
+} from '@/mcp-server/tools/format-helpers.js';
 
 /** Fields of one service alert in full detail. */
 export const alertDetailShape = {
@@ -34,6 +41,12 @@ export const alertDetailShape = {
       z
         .object({
           agencyId: z.string().optional().describe('Affected agency ID, if scoped to an agency.'),
+          directionId: z
+            .string()
+            .optional()
+            .describe(
+              'Affected direction ID when supplied. Compare with the route schedule for this route.',
+            ),
           routeId: z.string().optional().describe('Affected route ID, if scoped to a route.'),
           stopId: z.string().optional().describe('Affected stop ID, if scoped to a stop.'),
           tripId: z.string().optional().describe('Affected trip ID, if scoped to a trip.'),
@@ -84,14 +97,14 @@ function fmtMs(ms: number, timezone: string): string {
 }
 
 /** Markdown lines for one alert, opening with a `heading`-level title (e.g. `##`). */
-export function renderAlertDetail(alert: AlertDetail, heading: string): string[] {
-  const lines: string[] = [`${heading} ${alert.summary || 'Service Alert'} (${alert.id})`];
-  lines.push(`**Timezone:** ${alert.timezone}`);
+export function renderAlertDetail(alert: AlertDetail, marker: string): string[] {
+  const lines: string[] = [heading(marker, `${alert.summary || 'Service Alert'} (${alert.id})`)];
+  lines.push(`**Timezone:** ${inline(alert.timezone)}`);
   lines.push(`**Description:** ${orNone(alert.description)}`);
   lines.push(`**Reason:** ${orNone(alert.reason)}`);
   lines.push(`**Severity:** ${orNone(alert.severity)}`);
   lines.push(`**Consequence:** ${orNone(alert.consequenceMessage)}`);
-  lines.push(`**More info:** ${orNone(alert.url)}`);
+  lines.push(`**More info:** ${urlOrNone(alert.url)}`);
 
   if (alert.activeWindows.length > 0) {
     lines.push('\n**Active windows:**');
@@ -107,7 +120,7 @@ export function renderAlertDetail(alert: AlertDetail, heading: string): string[]
     lines.push('\n**Affects:**');
     for (const a of alert.affects) {
       lines.push(
-        `- agency:${orNone(a.agencyId)} route:${orNone(a.routeId)} stop:${orNone(a.stopId)} trip:${orNone(a.tripId)}`,
+        `- agency:${orNone(a.agencyId)} route:${orNone(a.routeId)} direction:${orNone(a.directionId)} stop:${orNone(a.stopId)} trip:${orNone(a.tripId)}`,
       );
     }
   }

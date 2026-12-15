@@ -50,8 +50,11 @@ export function mapRouteTrips({ entry, references }: RouteScheduleData): RouteSc
   function add(tripId: string, group?: Group, row?: GroupTrip, legacy?: LegacyTrip) {
     const ref = referenceTrips.get(tripId);
     const times = row?.stopTimes;
+    const directionId =
+      group?.directionId?.toString().trim() || ref?.directionId?.toString().trim() || null;
     const trip: RouteScheduleTrip = {
       tripId,
+      directionId,
       tripHeadsign: ref?.tripHeadsign || legacy?.tripHeadsign || group?.tripHeadsigns?.[0] || '',
       serviceId: ref?.serviceId || legacy?.serviceId || times?.[0]?.serviceId || '',
       ...(!times && { stopTimesUnavailable: true }),
@@ -62,12 +65,11 @@ export function mapRouteTrips({ entry, references }: RouteScheduleData): RouteSc
         departureTime: departureTime ?? null,
       })),
     };
-    const direction = group?.directionId?.toString().trim() || ref?.directionId?.toString().trim();
-    if (!direction) unresolved.push(trip);
+    if (directionId === null) unresolved.push(trip);
     else {
-      const bucket = directions.get(direction);
+      const bucket = directions.get(directionId);
       if (bucket) bucket.push(trip);
-      else directions.set(direction, [trip]);
+      else directions.set(directionId, [trip]);
     }
   }
 

@@ -5,11 +5,15 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { orNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { heading, noticeTrailer, orNone } from '@/mcp-server/tools/format-helpers.js';
 import {
   applyReadLimit,
+  maxSearchPrefix,
   readCaps,
   readLimit,
+  reportTruncation,
+  searchTruncation,
   truncatedSearchAdvice,
 } from '@/mcp-server/tools/read-limits.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
@@ -21,6 +25,14 @@ export const searchRoutes = tool('onebusaway_search_routes', {
   annotations: { readOnlyHint: true },
   input: z.object({
     query: z.string().min(1).describe('Route name or number (e.g. "44", "Link", or "RapidRide").'),
+    offset: z
+      .number()
+      .int()
+      .nonnegative()
+      .default(0)
+      .describe(
+        'Number of delivered matches to skip. Use nextOffset to continue. Each request fetches the whole prefix, which may shift when provider data changes.',
+      ),
     maxCount: readLimit(
       z.number().positive(),
       readCaps.routes,
@@ -53,6 +65,10 @@ export const searchRoutes = tool('onebusaway_search_routes', {
           .describe('A transit route with agency and type information.'),
       )
       .describe('Routes matching the search query.'),
+    nextOffset: z
+      .number()
+      .optional()
+      .describe('Offset for the next page when this page advanced and more matches remain.'),
     limitExceeded: z
       .boolean()
       .describe(
@@ -61,6 +77,12 @@ export const searchRoutes = tool('onebusaway_search_routes', {
   }),
 
   errors: [
+    {
+      reason: 'invalid_search_prefix',
+      code: JsonRpcErrorCode.ValidationError,
+      when: `The offset plus applied maxCount exceeds OneBusAway’s ${maxSearchPrefix} limit.`,
+      recovery: 'Reduce offset or maxCount, or refine the query.',
+    },
     {
       reason: 'rate_limited',
       code: JsonRpcErrorCode.RateLimited,
@@ -76,43 +98,51 @@ export const searchRoutes = tool('onebusaway_search_routes', {
   enrichment: {
     query: z.string().describe('Route name/number query sent to the API.'),
     count: z.number().describe('Number of routes returned.'),
-    truncated: z.boolean().optional().describe('True when matching routes exceeded maxCount.'),
-    shown: z.number().optional().describe('Number of routes returned when results were truncated.'),
-    cap: z.number().optional().describe('The maxCount limit applied to truncated results.'),
+    ...searchTruncation,
     notice: z
       .string()
       .optional()
       .describe('Applied input reductions and guidance when results are empty or truncated.'),
   },
 
+  enrichmentTrailer: noticeTrailer,
+
   async handler(input, ctx) {
     const notices: string[] = [];
     const maxCount = applyReadLimit('maxCount', input.maxCount, readCaps.routes, ctx, notices);
-    const result = await getOneBusAwayService().searchRoutes({ query: input.query, maxCount }, ctx);
+    if (input.offset + maxCount > maxSearchPrefix) throw ctx.fail('invalid_search_prefix');
+    const result = await getOneBusAwayService().searchRoutes(
+      { query: input.query, maxCount, ...(input.offset && { offset: input.offset }) },
+      ctx,
+    );
+    const shown = result.routes.length;
+    const nextOffset = result.limitExceeded && shown > 0 ? input.offset + shown : undefined;
     ctx.log.info('searchRoutes completed', {
       query: input.query,
-      count: result.routes.length,
+      count: shown,
       limitExceeded: result.limitExceeded,
     });
 
-    ctx.enrich({ query: input.query, count: result.routes.length });
-    if (result.routes.length === 0) {
+    ctx.enrich({ query: input.query, count: shown });
+    if (shown === 0 && !result.limitExceeded) {
       notices.push(
-        `No routes returned for "${input.query}". Name search may be unavailable on this instance. Try onebusaway_find_routes with coordinates near the service area or onebusaway_list_routes_for_agency with a known agency ID.`,
+        input.offset > 0
+          ? 'Search matches exhausted.'
+          : `No routes returned for "${input.query}". Name search may be unavailable on this instance. Try onebusaway_find_routes with coordinates near the service area or onebusaway_list_routes_for_agency with a known agency ID.`,
       );
     }
     if (result.limitExceeded) {
-      notices.push(truncatedSearchAdvice(maxCount, readCaps.routes));
-      ctx.enrich.truncated({
-        shown: result.routes.length,
-        cap: maxCount,
-        guidance: notices.join(' '),
-      });
+      notices.push(truncatedSearchAdvice(input.offset, shown, maxCount, readCaps.routes));
+      reportTruncation(ctx, shown, maxCount, notices);
     } else if (notices.length > 0) {
       ctx.enrich.notice(notices.join(' '));
     }
 
-    return { routes: result.routes, limitExceeded: result.limitExceeded };
+    return {
+      routes: result.routes,
+      limitExceeded: result.limitExceeded,
+      ...(nextOffset !== undefined && { nextOffset }),
+    };
   },
 
   format: (result) => {
@@ -122,13 +152,18 @@ export const searchRoutes = tool('onebusaway_search_routes', {
     if (result.limitExceeded) {
       lines.push('> Results truncated.');
     }
+    if (result.nextOffset !== undefined) {
+      lines.push(`**nextOffset:** ${result.nextOffset}`);
+    }
     if (result.routes.length === 0) {
       lines.push('No routes returned.');
       return [{ type: 'text', text: lines.join('\n') }];
     }
     for (const r of result.routes) {
-      lines.push(`\n## ${r.shortName}${r.longName ? ` — ${r.longName}` : ''}`);
-      lines.push(`**ID:** ${r.id} | **Agency:** ${r.agencyName} (${r.agencyId})`);
+      lines.push('', heading('##', `${r.shortName}${r.longName ? ` — ${r.longName}` : ''}`));
+      lines.push(
+        `**ID:** ${inline(r.id)} | **Agency:** ${inline(r.agencyName)} (${inline(r.agencyId)})`,
+      );
       lines.push(`**Description:** ${orNone(r.description)}`);
       lines.push(`**Type:** ${r.type}`);
     }

@@ -7,13 +7,23 @@
  */
 
 import { type Context, z } from '@cyanheads/mcp-ts-core';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
 import {
   coordsOrNone,
   formatEpoch,
+  heading,
   listOrNone,
   orNone,
 } from '@/mcp-server/tools/format-helpers.js';
 import { applyReadLimit, readCaps, readLimit } from '@/mcp-server/tools/read-limits.js';
+import {
+  deviation,
+  lastKnownLocation,
+  reportTime,
+  telemetryFields,
+  tripServiceDate,
+  vehicleCoordinates,
+} from '@/mcp-server/tools/telemetry.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 
 /**
@@ -40,6 +50,14 @@ export const arrivalsInput = z.object({
     true,
   ),
 });
+
+/** Both arrival tools keep alert IDs that the provider failed to resolve in a single notice. */
+export function noteMissingAlerts(ids: readonly string[], notices: string[]): void {
+  if (ids.length === 0) return;
+  notices.push(
+    `Alert ID${ids.length > 1 ? 's' : ''} ${ids.join(', ')} ${ids.length > 1 ? 'were' : 'was'} referenced at this stop but missing from the response — fetch with onebusaway_get_alert.`,
+  );
+}
 
 /** Apply both limits before dispatch and before reporting the queried window. */
 export function applyArrivalWindow(
@@ -82,27 +100,54 @@ export const arrivalSchema = z
   .object({
     routeShortName: z.string().describe('Route short name (e.g. "44").'),
     tripHeadsign: z.string().describe('Destination sign text (e.g. "Downtown Seattle").'),
-    predicted: z
+    ...telemetryFields,
+    status: z
+      .string()
+      .nullable()
+      .describe(
+        'Provider status for this arrival, or null if missing. Check for cancellation before using the times.',
+      ),
+    serviceDateMs: tripServiceDate,
+    stopSequence: z
+      .number()
+      .nullable()
+      .describe(
+        'Zero-based visit index in onebusaway_get_trip schedule for this trip and service day, or null if unknown. Distinct from GTFS stop_sequence.',
+      ),
+    arrivalEnabled: z
       .boolean()
-      .describe('True if GPS-tracked real-time data is available; false if schedule-only.'),
+      .nullable()
+      .describe(
+        'False at the start of this trip. Null when unknown. Does not indicate drop-off permissions.',
+      ),
+    departureEnabled: z
+      .boolean()
+      .nullable()
+      .describe(
+        'False at the end of this trip. Null when unknown. Does not indicate pickup permissions.',
+      ),
+    scheduledDepartureTime: z
+      .number()
+      .nullable()
+      .describe(
+        'Scheduled departure in Unix milliseconds, or null if unavailable. May be present even at the last stop.',
+      ),
+    predictedDepartureTime: z
+      .number()
+      .nullable()
+      .describe(
+        'Predicted departure in Unix milliseconds, or null without a prediction or at the last stop.',
+      ),
+    lastKnownLocation,
     predictedArrivalTime: z
       .number()
       .nullable()
       .describe('Predicted arrival time as Unix milliseconds. Null when predicted=false.'),
     scheduledArrivalTime: z.number().describe('Scheduled arrival time as Unix milliseconds.'),
-    scheduleDeviation: z
-      .number()
-      .describe(
-        'Current vehicle schedule deviation in seconds, late if positive and early if negative. Interpret when predicted=true. Compare predictedArrivalTime with scheduledArrivalTime for deviation at the queried stop.',
-      ),
     vehicleId: z.string().nullable().describe('Vehicle ID if known, or null.'),
-    vehiclePosition: z
-      .object({
-        lat: z.number().describe('Vehicle latitude.'),
-        lon: z.number().describe('Vehicle longitude.'),
-      })
+    vehiclePosition: vehicleCoordinates
       .nullable()
-      .describe('Current vehicle position if available, or null.'),
+      .describe('Vehicle position, possibly estimated, or null when unavailable.'),
     stopsAway: z
       .number()
       .nullable()
@@ -119,46 +164,42 @@ export const arrivalSchema = z
 
 type Arrival = z.infer<typeof arrivalSchema>;
 
-/** Format Unix milliseconds as a human-readable HH:MM time string. */
-export function fmtTime(ms: number, timezone: string): string {
-  return formatEpoch(ms, timezone);
-}
-
-/** Format schedule deviation (seconds) as a readable label. */
-function fmtDeviation(seconds: number): string {
-  if (seconds === 0) return 'on time';
-  const abs = Math.abs(seconds);
-  const mins = Math.round(abs / 60);
-  return seconds > 0 ? `${mins} min late` : `${mins} min early`;
-}
-
 /** Markdown lines for one arrival, opening with its `### Route …` heading. */
 export function renderArrival(a: Arrival, timezone: string): string[] {
   const arrivalTime = a.predictedArrivalTime ?? a.scheduledArrivalTime;
+  const canceled = a.status === 'CANCELED' || a.status === 'cancelled';
   const lines = [
-    `\n### Route ${a.routeShortName} → ${a.tripHeadsign}`,
-    `**Arrives:** ${fmtTime(arrivalTime, timezone)}${a.predictedArrivalTime == null ? ' (scheduled)' : ''}`,
-    `**Scheduled:** ${fmtTime(a.scheduledArrivalTime, timezone)} (${a.scheduledArrivalTime})`,
+    '',
+    heading('###', `Route ${a.routeShortName} → ${a.tripHeadsign}`),
+    `**Status:** ${orNone(a.status)}`,
+    canceled
+      ? '**Trip canceled**'
+      : `**Arrives:** ${formatEpoch(arrivalTime, timezone)}${a.predictedArrivalTime == null ? ' (scheduled)' : ''}`,
+    `**Scheduled:** ${reportTime(a.scheduledArrivalTime, timezone)}`,
   ];
-  if (a.predictedArrivalTime == null) {
-    lines.push('**Predicted:** none');
-  } else {
+  if (a.arrivalEnabled === false) lines.push('Trip starts at this stop.');
+  if (a.departureEnabled === false) lines.push('Trip ends at this stop.');
+  lines.push(
+    `**Arrival enabled:** ${a.arrivalEnabled ?? 'unknown'} | **Departure enabled:** ${a.departureEnabled ?? 'unknown'}`,
+    `**Scheduled departure:** ${reportTime(a.scheduledDepartureTime, timezone)}`,
+    `**Predicted departure:** ${reportTime(a.predictedDepartureTime, timezone)}`,
+    `**Service date (Unix ms):** ${orNone(a.serviceDateMs)} | **Stop sequence:** ${orNone(a.stopSequence)}`,
+  );
+  lines.push(`**Predicted:** ${reportTime(a.predictedArrivalTime, timezone)}`);
+  if (a.predictedArrivalTime != null) {
     const seconds = (a.predictedArrivalTime - a.scheduledArrivalTime) / 1000;
-    lines.push(
-      `**Predicted:** ${fmtTime(a.predictedArrivalTime, timezone)} (${a.predictedArrivalTime})`,
-      `**Predicted arrival deviation:** ${fmtDeviation(seconds)} (${seconds}s)`,
-    );
+    lines.push(`**Predicted arrival deviation:** ${deviation(seconds)}`);
   }
-  lines.push(`**Trip ID:** ${a.tripId} | **Route ID:** ${a.routeId}`);
+  lines.push(`**Trip ID:** ${inline(a.tripId)} | **Route ID:** ${inline(a.routeId)}`);
   lines.push(
     `**Block stop sequence offset:** ${orNone(a.stopsAway)}${a.stopsAway === 0 ? ' (may be unavailable)' : ''}`,
   );
   lines.push(`**Vehicle:** ${orNone(a.vehicleId)}`);
   lines.push(`**Vehicle position:** ${coordsOrNone(a.vehiclePosition)}`);
   lines.push(`**Alerts:** ${listOrNone(a.situationIds)}`);
-  lines.push(`**GPS-tracked:** ${a.predicted}`);
-  lines.push(
-    `**Current vehicle deviation:** ${fmtDeviation(a.scheduleDeviation)} (${a.scheduleDeviation}s)`,
-  );
+  lines.push(`**Real-time prediction:** ${a.predicted}`);
+  lines.push(`**Last known location:** ${coordsOrNone(a.lastKnownLocation)}`);
+  lines.push(`**Last location update:** ${reportTime(a.lastLocationUpdateTime, timezone)}`);
+  lines.push(`**Current vehicle deviation:** ${deviation(a.scheduleDeviation)}`);
   return lines;
 }

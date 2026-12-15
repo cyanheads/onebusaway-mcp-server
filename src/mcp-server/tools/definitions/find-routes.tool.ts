@@ -5,8 +5,16 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { orNone } from '@/mcp-server/tools/format-helpers.js';
-import { applyReadLimit, readCaps, readLimit } from '@/mcp-server/tools/read-limits.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { heading, noticeTrailer, orNone, urlOrNone } from '@/mcp-server/tools/format-helpers.js';
+import {
+  applyReadLimit,
+  locationOverflowAdvice,
+  readCaps,
+  readLimit,
+  reportTruncation,
+  searchTruncation,
+} from '@/mcp-server/tools/read-limits.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const findRoutes = tool('onebusaway_find_routes', {
@@ -21,7 +29,14 @@ export const findRoutes = tool('onebusaway_find_routes', {
       z.number().positive(),
       readCaps.radius,
       500,
-      `Search radius in meters. Must be positive. Defaults to 500m, applied cap ${readCaps.radius}m. Ignored when latSpan and lonSpan are both set.`,
+      `Half the side of the square search area in meters. Must be positive. Defaults to 500m, applied cap ${readCaps.radius}m. Ignored when latSpan and lonSpan are both set.`,
+    ),
+    maxCount: readLimit(
+      z.number().positive(),
+      readCaps.nearbyRoutes,
+      10,
+      `Maximum routes requested. Positive integer, default 10, applied cap ${readCaps.nearbyRoutes}.`,
+      true,
     ),
     latSpan: z
       .number()
@@ -68,10 +83,16 @@ export const findRoutes = tool('onebusaway_find_routes', {
           .describe('A transit route with agency and type information.'),
       )
       .describe('Routes found near the specified location.'),
+    outOfRange: z
+      .boolean()
+      .optional()
+      .describe(
+        'Whether OneBusAway marked this location outside instance coverage. Omitted when unreported.',
+      ),
     limitExceeded: z
       .boolean()
       .describe(
-        'True if more routes exist beyond the returned set; narrow the radius or set latSpan/lonSpan to see all.',
+        'True when OneBusAway truncated the result. Repeating the search can return different rows.',
       ),
   }),
 
@@ -89,6 +110,7 @@ export const findRoutes = tool('onebusaway_find_routes', {
 
   // Agent-facing context: count, query echo, and empty-result guidance.
   enrichment: {
+    ...searchTruncation,
     count: z.number().describe('Number of routes returned.'),
     query: z
       .string()
@@ -100,16 +122,33 @@ export const findRoutes = tool('onebusaway_find_routes', {
       .describe('Applied input reductions and guidance when results are empty or truncated.'),
   },
 
+  enrichmentTrailer: noticeTrailer,
+
   async handler(input, ctx) {
     const notices: string[] = [];
+    const maxCount = applyReadLimit(
+      'maxCount',
+      input.maxCount,
+      readCaps.nearbyRoutes,
+      ctx,
+      notices,
+    );
     const area =
       input.latSpan != null && input.lonSpan != null
         ? { latSpan: input.latSpan, lonSpan: input.lonSpan }
         : { radius: applyReadLimit('radius', input.radius, readCaps.radius, ctx, notices) };
+    if (area.radius !== undefined && (input.latSpan !== undefined || input.lonSpan !== undefined)) {
+      const [ignored, missing] =
+        input.latSpan !== undefined ? ['latSpan', 'lonSpan'] : ['lonSpan', 'latSpan'];
+      notices.push(
+        `${ignored} was ignored because ${missing} is missing. Used radius=${area.radius} m.`,
+      );
+    }
     const result = await getOneBusAwayService().findRoutes(
       {
         lat: input.lat,
         lon: input.lon,
+        maxCount,
         ...area,
         ...(input.query && { query: input.query }),
       },
@@ -121,7 +160,11 @@ export const findRoutes = tool('onebusaway_find_routes', {
     });
 
     ctx.enrich({ count: result.routes.length, ...(input.query && { query: input.query }) });
-    if (result.routes.length === 0) {
+    if (result.outOfRange) {
+      notices.push(
+        'This location is outside the configured instance’s coverage. Check onebusaway_list_agencies for coverage areas.',
+      );
+    } else if (result.routes.length === 0 && !result.limitExceeded) {
       const advice =
         'latSpan' in area
           ? 'Try a different bounding box.'
@@ -133,32 +176,38 @@ export const findRoutes = tool('onebusaway_find_routes', {
           ? `No routes returned for "${input.query}". ${advice} You can also try a different query.`
           : `No routes found nearby. ${advice}`,
       );
-    } else if (result.limitExceeded) {
-      notices.push('Results truncated — narrow the search area to see more routes.');
     }
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+    if (result.limitExceeded) {
+      notices.push(locationOverflowAdvice(maxCount, readCaps.nearbyRoutes));
+      reportTruncation(ctx, result.routes.length, maxCount, notices);
+    } else if (notices.length > 0) {
+      ctx.enrich.notice(notices.join(' '));
+    }
 
-    return { routes: result.routes, limitExceeded: result.limitExceeded };
+    return result;
   },
 
   format: (result) => {
     const lines: string[] = [
       `**Routes found:** ${result.routes.length} | **Limit exceeded:** ${result.limitExceeded}`,
     ];
+    if (result.outOfRange !== undefined) lines.push(`**Out of range:** ${result.outOfRange}`);
     if (result.limitExceeded) {
       lines.push('> Results truncated.');
     }
     if (result.routes.length === 0) {
-      lines.push('No routes found near this location.');
+      lines.push('No routes returned.');
       return [{ type: 'text', text: lines.join('\n') }];
     }
     for (const r of result.routes) {
-      lines.push(`\n## ${r.shortName}${r.longName ? ` — ${r.longName}` : ''}`);
-      lines.push(`**ID:** ${r.id} | **Agency:** ${r.agencyName} (${r.agencyId})`);
+      lines.push('', heading('##', `${r.shortName}${r.longName ? ` — ${r.longName}` : ''}`));
+      lines.push(
+        `**ID:** ${inline(r.id)} | **Agency:** ${inline(r.agencyName)} (${inline(r.agencyId)})`,
+      );
       lines.push(`**Description:** ${orNone(r.description)}`);
       lines.push(`**Type:** ${r.type}`);
       lines.push(`**Color:** ${orNone(r.color, (c) => `#${c}`)}`);
-      lines.push(`**Schedule URL:** ${orNone(r.url)}`);
+      lines.push(`**Schedule URL:** ${urlOrNone(r.url)}`);
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },

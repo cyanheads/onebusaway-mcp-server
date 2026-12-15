@@ -5,7 +5,8 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { orNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { heading, orNone, urlOrNone } from '@/mcp-server/tools/format-helpers.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
@@ -60,14 +61,14 @@ export const getRoute = tool('onebusaway_get_route', {
 
   format: (result) => {
     const lines: string[] = [
-      `## ${result.shortName}${result.longName ? ` — ${result.longName}` : ''}`,
-      `**ID:** ${result.id}`,
-      `**Agency:** ${result.agencyName} (${result.agencyId})`,
+      heading('##', `${result.shortName}${result.longName ? ` — ${result.longName}` : ''}`),
+      `**ID:** ${inline(result.id)}`,
+      `**Agency:** ${inline(result.agencyName)} (${inline(result.agencyId)})`,
     ];
     lines.push(`**Description:** ${orNone(result.description)}`);
     lines.push(`**Type:** ${result.type}`);
     lines.push(`**Color:** ${orNone(result.color, (c) => `#${c}`)}`);
-    lines.push(`**Schedule URL:** ${orNone(result.url)}`);
+    lines.push(`**Schedule URL:** ${urlOrNone(result.url)}`);
     return [{ type: 'text', text: lines.join('\n') }];
   },
 });

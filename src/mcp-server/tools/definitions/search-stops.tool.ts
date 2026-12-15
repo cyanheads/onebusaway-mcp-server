@@ -5,10 +5,14 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { noticeTrailer } from '@/mcp-server/tools/format-helpers.js';
 import {
   applyReadLimit,
+  maxSearchPrefix,
   readCaps,
   readLimit,
+  reportTruncation,
+  searchTruncation,
   truncatedSearchAdvice,
 } from '@/mcp-server/tools/read-limits.js';
 import { renderStop, stopRoutesSchema } from '@/mcp-server/tools/stop-shared.js';
@@ -21,6 +25,14 @@ export const searchStops = tool('onebusaway_search_stops', {
   annotations: { readOnlyHint: true },
   input: z.object({
     query: z.string().min(1).describe('Stop name fragment (e.g. "University Way").'),
+    offset: z
+      .number()
+      .int()
+      .nonnegative()
+      .default(0)
+      .describe(
+        'Number of delivered matches to skip. Use nextOffset to continue. Each request fetches the whole prefix, which may shift when provider data changes.',
+      ),
     maxCount: readLimit(
       z.number().positive(),
       readCaps.stops,
@@ -53,6 +65,10 @@ export const searchStops = tool('onebusaway_search_stops', {
           .describe('A transit stop with location and route information.'),
       )
       .describe('Stops matching the search query.'),
+    nextOffset: z
+      .number()
+      .optional()
+      .describe('Offset for the next page when this page advanced and more matches remain.'),
     limitExceeded: z
       .boolean()
       .describe(
@@ -61,6 +77,12 @@ export const searchStops = tool('onebusaway_search_stops', {
   }),
 
   errors: [
+    {
+      reason: 'invalid_search_prefix',
+      code: JsonRpcErrorCode.ValidationError,
+      when: `The offset plus applied maxCount exceeds OneBusAway’s ${maxSearchPrefix} limit.`,
+      recovery: 'Reduce offset or maxCount, or refine the query.',
+    },
     {
       reason: 'rate_limited',
       code: JsonRpcErrorCode.RateLimited,
@@ -76,43 +98,51 @@ export const searchStops = tool('onebusaway_search_stops', {
   enrichment: {
     query: z.string().describe('Search query sent to the API.'),
     count: z.number().describe('Number of stops returned.'),
-    truncated: z.boolean().optional().describe('True when matching stops exceeded maxCount.'),
-    shown: z.number().optional().describe('Number of stops returned when results were truncated.'),
-    cap: z.number().optional().describe('The maxCount limit applied to truncated results.'),
+    ...searchTruncation,
     notice: z
       .string()
       .optional()
       .describe('Applied input reductions and guidance when results are empty or truncated.'),
   },
 
+  enrichmentTrailer: noticeTrailer,
+
   async handler(input, ctx) {
     const notices: string[] = [];
     const maxCount = applyReadLimit('maxCount', input.maxCount, readCaps.stops, ctx, notices);
-    const result = await getOneBusAwayService().searchStops({ query: input.query, maxCount }, ctx);
+    if (input.offset + maxCount > maxSearchPrefix) throw ctx.fail('invalid_search_prefix');
+    const result = await getOneBusAwayService().searchStops(
+      { query: input.query, maxCount, ...(input.offset && { offset: input.offset }) },
+      ctx,
+    );
+    const shown = result.stops.length;
+    const nextOffset = result.limitExceeded && shown > 0 ? input.offset + shown : undefined;
     ctx.log.info('searchStops completed', {
       query: input.query,
-      count: result.stops.length,
+      count: shown,
       limitExceeded: result.limitExceeded,
     });
 
-    ctx.enrich({ query: input.query, count: result.stops.length });
-    if (result.stops.length === 0) {
+    ctx.enrich({ query: input.query, count: shown });
+    if (shown === 0 && !result.limitExceeded) {
       notices.push(
-        `No stops returned for "${input.query}". Name search may be unavailable on this instance. Try a different name fragment or use onebusaway_find_stops with coordinates and the stop code as query.`,
+        input.offset > 0
+          ? 'Search matches exhausted.'
+          : `No stops returned for "${input.query}". Name search may be unavailable on this instance. Try a different name fragment or use onebusaway_find_stops with coordinates and the stop code as query.`,
       );
     }
     if (result.limitExceeded) {
-      notices.push(truncatedSearchAdvice(maxCount, readCaps.stops));
-      ctx.enrich.truncated({
-        shown: result.stops.length,
-        cap: maxCount,
-        guidance: notices.join(' '),
-      });
+      notices.push(truncatedSearchAdvice(input.offset, shown, maxCount, readCaps.stops));
+      reportTruncation(ctx, shown, maxCount, notices);
     } else if (notices.length > 0) {
       ctx.enrich.notice(notices.join(' '));
     }
 
-    return { stops: result.stops, limitExceeded: result.limitExceeded };
+    return {
+      stops: result.stops,
+      limitExceeded: result.limitExceeded,
+      ...(nextOffset !== undefined && { nextOffset }),
+    };
   },
 
   format: (result) => {
@@ -121,6 +151,9 @@ export const searchStops = tool('onebusaway_search_stops', {
     ];
     if (result.limitExceeded) {
       lines.push('> Results truncated.');
+    }
+    if (result.nextOffset !== undefined) {
+      lines.push(`**nextOffset:** ${result.nextOffset}`);
     }
     if (result.stops.length === 0) {
       lines.push('No stops returned.');

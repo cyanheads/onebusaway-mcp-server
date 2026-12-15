@@ -1,20 +1,45 @@
 /**
- * @fileoverview Real-time vehicle positions for all active vehicles for an agency.
+ * @fileoverview Page an agency’s positioned vehicles in ID order.
  * @module mcp-server/tools/definitions/get-vehicles.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { coords, EMPTY, formatEpoch, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { coords, heading, noticeTrailer, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { pageById } from '@/mcp-server/tools/page-by-id.js';
+import { applyReadLimit, readCaps, readLimit } from '@/mcp-server/tools/read-limits.js';
+import {
+  deviation,
+  reportTime,
+  telemetryFields,
+  tripServiceDate,
+  vehicleCoordinates,
+} from '@/mcp-server/tools/telemetry.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const getVehicles = tool('onebusaway_get_vehicles', {
   title: 'Get Real-Time Vehicle Positions',
   description:
-    'Real-time positions of active vehicles for an agency. Optionally filter to a single route (client-side). Returns GPS coordinates, counter-clockwise orientation from east, schedule deviation, and current trip. Reports agency records omitted for missing position coordinates. Use agencyId values from onebusaway_list_agencies.',
+    'Browse agency vehicles with coordinates in vehicle ID order, optionally filtered by route. Positions may be estimates. Check status and the last location report, and use nextOffset to continue. Records missing coordinates are counted separately. Use agencyId values from onebusaway_list_agencies.',
   annotations: { readOnlyHint: true },
   input: z.object({
+    limit: readLimit(
+      z.number().positive(),
+      readCaps.vehicles,
+      100,
+      `Maximum vehicles per page. Positive integer, default 100, applied cap ${readCaps.vehicles}.`,
+      true,
+    ),
+    offset: z
+      .number()
+      .int()
+      .nonnegative()
+      .default(0)
+      .describe(
+        'Skip this many matching vehicles. Use nextOffset to continue. Each page reads a fresh snapshot, so vehicles may repeat or be missed.',
+      ),
     agencyId: oneBusAwayIdSchema.describe(
       'Raw agency ID for the vehicle records to query. Use the agency namespace from a known vehicle ID, or browse IDs with onebusaway_list_agencies. The vehicle agency can differ from the route agency.',
     ),
@@ -40,6 +65,13 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
       .describe(
         'Omitted records whose canonical current trip resolves to the requested route; present only with a route filter.',
       ),
+    total: z
+      .number()
+      .describe('Matching vehicles with coordinates in this upstream response before paging.'),
+    nextOffset: z
+      .number()
+      .optional()
+      .describe('Offset for the next page if more matching vehicles remain in this snapshot.'),
     vehicles: z
       .array(
         z
@@ -54,22 +86,18 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
             routeId: z.string().nullable().describe('Current route ID, or null.'),
             routeShortName: z.string().nullable().describe('Route short name, or null.'),
             tripHeadsign: z.string().nullable().describe('Destination sign text, or null.'),
-            position: z
-              .object({
-                lat: z.number().describe('Vehicle latitude.'),
-                lon: z.number().describe('Vehicle longitude.'),
-              })
-              .describe('Current GPS position.'),
+            ...telemetryFields,
+            status: z.string().nullable().describe('Raw vehicle status, or null when missing.'),
+            serviceDateMs: tripServiceDate.describe(
+              'Service-day midnight for the active trip in Unix milliseconds. Null for a fallback trip ID or a missing date. Pass with tripId to onebusaway_get_trip when available.',
+            ),
+            position: vehicleCoordinates.describe('Vehicle position, possibly estimated.'),
             lastUpdateTime: z
               .number()
-              .describe('Timestamp of the last position update as Unix milliseconds.'),
+              .describe('Last vehicle update of any kind in Unix milliseconds.'),
             phase: z
               .string()
               .describe('Current journey phase (e.g. "in_progress", "layover_before").'),
-            scheduleDeviation: z
-              .number()
-              .nullable()
-              .describe('Seconds late (positive) or early (negative), or null.'),
             orientation: z
               .number()
               .nullable()
@@ -77,17 +105,14 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
                 'Counter-clockwise degrees from east (0=east, 90=north, 180=west, 270=south), not a compass bearing; null if unavailable.',
               ),
             nextStop: z.string().nullable().describe('Stop ID of the next stop, or null.'),
-            predicted: z
-              .boolean()
-              .describe('True if this vehicle is reporting real-time GPS data.'),
           })
           .describe('A real-time vehicle position entry.'),
       )
-      .describe('Active vehicles for the agency, optionally filtered by route.'),
+      .describe('Matching vehicles on this page.'),
     limitExceeded: z
       .boolean()
       .describe(
-        'True if the upstream capped the vehicle list — some vehicles were omitted. This endpoint has no pagination to retrieve them.',
+        'True if the upstream capped the vehicle list — some vehicles were omitted. Local paging with nextOffset cannot recover those vehicles.',
       ),
   }),
   errors: [
@@ -113,16 +138,18 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
   enrichment: {
     agencyId: z.string().describe('Agency ID queried.'),
     routeId: z.string().optional().describe('Route ID filter applied client-side, if any.'),
-    count: z.number().describe('Number of vehicles returned after any route filter.'),
+    count: z.number().describe('Number of vehicles on this page.'),
     notice: z
       .string()
       .optional()
-      .describe(
-        'Independent notices for records omitted without position, upstream truncation, and an empty returned list.',
-      ),
+      .describe('Applied limits, page guidance, omissions and upstream truncation.'),
   },
 
+  enrichmentTrailer: noticeTrailer,
+
   async handler(input, ctx) {
+    const notices: string[] = [];
+    const limit = applyReadLimit('limit', input.limit, readCaps.vehicles, ctx, notices);
     const result = await getOneBusAwayService().getVehicles(
       {
         agencyId: input.agencyId,
@@ -130,18 +157,24 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
       },
       ctx,
     );
+    const { rows, total, nextOffset } = pageById(
+      result.vehicles,
+      (v) => v.vehicleId,
+      input.offset,
+      limit,
+    );
     ctx.log.info('getVehicles completed', {
+      total,
       agencyId: input.agencyId,
-      count: result.vehicles.length,
+      count: rows.length,
       limitExceeded: result.limitExceeded,
     });
 
     ctx.enrich({
       agencyId: input.agencyId,
       ...(input.routeId && { routeId: input.routeId }),
-      count: result.vehicles.length,
+      count: rows.length,
     });
-    const notices: string[] = [];
     if (result.omittedWithoutPosition > 0) {
       notices.push(
         `${result.omittedWithoutPosition} agency records omitted without position coordinates.`,
@@ -149,27 +182,38 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
     }
     if (result.limitExceeded) {
       notices.push(
-        'Results truncated upstream — some active vehicles were omitted; this endpoint has no pagination to retrieve the rest.',
+        'Results truncated upstream. Local paging with nextOffset cannot recover omitted vehicles.',
       );
     }
-    if (result.vehicles.length === 0) {
+    if (input.offset > 0 && rows.length === 0) {
+      notices.push('The returned vehicle list is exhausted.');
+    } else if (rows.length === 0) {
       notices.push(
         input.routeId
           ? `No active vehicles returned for route ${input.routeId} within vehicle agency ${input.agencyId}.`
-          : `No active vehicles found for agency ${input.agencyId}. Vehicles may not be running at this time.`,
+          : `No active vehicles returned with coordinates for agency ${input.agencyId}.`,
       );
+    }
+    if (nextOffset !== undefined || (input.offset > 0 && rows.length > 0)) {
+      if (nextOffset !== undefined)
+        notices.push(
+          `Showing ${rows.length} of ${total} matches. Continue with offset=${nextOffset} and the same filters.`,
+        );
+      notices.push('Each page reads a fresh snapshot, so vehicles may repeat or be missed.');
     }
     if (notices.length) ctx.enrich.notice(notices.join(' '));
 
-    return result;
+    return { ...result, vehicles: rows, total, ...(nextOffset !== undefined && { nextOffset }) };
   },
 
   format: (result) => {
     const lines: string[] = [
-      `**Timezone:** ${result.timezone}`,
+      `**Timezone:** ${inline(result.timezone)}`,
       `**Active vehicles:** ${result.vehicles.length} | **Limit exceeded:** ${result.limitExceeded}`,
       `**Omitted without position (agency):** ${result.omittedWithoutPosition}`,
     ];
+    lines.push(`**Total matches:** ${result.total}`);
+    if (result.nextOffset !== undefined) lines.push(`**nextOffset:** ${result.nextOffset}`);
     if (result.omittedWithoutPositionOnRoute !== undefined) {
       lines.push(`**Omitted without position (route):** ${result.omittedWithoutPositionOnRoute}`);
     }
@@ -177,39 +221,36 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
       lines.push('> Records without latitude or longitude are omitted from positions.');
     }
     if (result.limitExceeded) {
-      lines.push('> Results truncated upstream — some vehicles omitted (no pagination available).');
+      lines.push('> Results truncated upstream — nextOffset cannot recover omitted vehicles.');
     }
     if (result.vehicles.length === 0) {
-      lines.push('No active vehicles found.');
+      lines.push(
+        result.total
+          ? 'No vehicles on this page.'
+          : 'No active vehicles with coordinates returned.',
+      );
       return [{ type: 'text', text: lines.join('\n') }];
     }
     for (const v of result.vehicles) {
-      lines.push(`\n## Vehicle ${v.vehicleId}`);
+      lines.push('', heading('##', `Vehicle ${v.vehicleId}`));
       lines.push(
-        `**Route:** ${orNone(v.routeShortName)}${v.tripHeadsign ? ` → ${v.tripHeadsign}` : ''}`,
+        `**Route:** ${orNone(v.routeShortName)}${v.tripHeadsign ? ` → ${inline(v.tripHeadsign)}` : ''}`,
       );
       lines.push(`**Route ID:** ${orNone(v.routeId)}`);
       lines.push(`**Trip ID:** ${orNone(v.tripId)}`);
       lines.push(`**Position:** ${coords(v.position.lat, v.position.lon)}`);
-      lines.push(`**Phase:** ${v.phase} | **Predicted:** ${v.predicted}`);
-      if (v.scheduleDeviation == null) {
-        lines.push(`**Schedule deviation:** ${EMPTY}`);
-      } else {
-        const devLabel =
-          v.scheduleDeviation === 0
-            ? 'on time'
-            : v.scheduleDeviation > 0
-              ? `${Math.round(v.scheduleDeviation / 60)} min late`
-              : `${Math.round(Math.abs(v.scheduleDeviation) / 60)} min early`;
-        lines.push(`**Schedule deviation:** ${devLabel} (${v.scheduleDeviation}s)`);
-      }
+      lines.push(`**Phase:** ${inline(v.phase)} | **Predicted:** ${v.predicted}`);
+      lines.push(`**Status:** ${orNone(v.status)}`);
+      lines.push(`**Service date (Unix ms):** ${orNone(v.serviceDateMs)}`);
+      lines.push(
+        `**Last location update:** ${reportTime(v.lastLocationUpdateTime, result.timezone)}`,
+      );
+      lines.push(`**Schedule deviation:** ${deviation(v.scheduleDeviation)}`);
       lines.push(
         `**Orientation (0=east, counter-clockwise):** ${orNone(v.orientation, (o) => `${o}°`)}`,
       );
       lines.push(`**Next stop:** ${orNone(v.nextStop)}`);
-      lines.push(
-        `**Last update:** ${formatEpoch(v.lastUpdateTime, result.timezone)} (${v.lastUpdateTime})`,
-      );
+      lines.push(`**Last update:** ${reportTime(v.lastUpdateTime, result.timezone)}`);
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },

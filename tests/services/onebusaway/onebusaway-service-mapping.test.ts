@@ -58,6 +58,7 @@ vi.mock('onebusaway-sdk', () => {
       Object.assign(this, h.methods);
     }
     static NotFoundError = h.NotFoundError;
+    static APIError = class extends Error {};
     static RateLimitError = h.RateLimitError;
     static APIConnectionError = h.APIConnectionError;
     static BadRequestError = h.BadRequestError;
@@ -571,11 +572,10 @@ describe('route mapping (findRoutes, searchRoutes, listRoutesForAgency, getRoute
     });
   });
 
-  it('searchRoutes: a response without data is an empty result', async () => {
+  it('searchRoutes: a null response has no search outcome', async () => {
     h.methods.searchForRoute.list.mockResolvedValueOnce(null);
-    expect(await svc().searchRoutes({ query: 'x' }, ctx)).toEqual({
-      routes: [],
-      limitExceeded: false,
+    await expect(svc().searchRoutes({ query: 'x' }, ctx)).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
     });
   });
 
@@ -648,7 +648,16 @@ describe('getArrivals mapping, sparse payload', () => {
         predicted: false,
         predictedArrivalTime: null,
         scheduledArrivalTime: 1790307200000,
-        scheduleDeviation: 0,
+        scheduledDepartureTime: null,
+        predictedDepartureTime: null,
+        arrivalEnabled: null,
+        departureEnabled: null,
+        serviceDateMs: null,
+        stopSequence: null,
+        status: null,
+        lastKnownLocation: null,
+        lastLocationUpdateTime: null,
+        scheduleDeviation: null,
         vehicleId: null,
         vehiclePosition: null,
         stopsAway: 3,
@@ -672,7 +681,12 @@ describe('getArrivals mapping, sparse payload', () => {
       numberOfStopsAway: 1,
       tripId: '1_trip',
       situationIds: [],
-      tripStatus: { scheduleDeviation: 120, vehicleId: '1_8217', position: { lat: 47.61 } },
+      tripStatus: {
+        predicted: true,
+        scheduleDeviation: 120,
+        vehicleId: '1_8217',
+        position: { lat: 47.61 },
+      },
       ...over,
     });
     h.methods.arrivalAndDeparture.list.mockResolvedValueOnce({
@@ -855,6 +869,9 @@ describe('getTrip mapping', () => {
         predicted: true,
         position: { lat: 47.61, lon: -122.34 },
         scheduleDeviation: 44,
+        status: null,
+        lastKnownLocation: null,
+        lastLocationUpdateTime: null,
         nextStop: '1_575',
         closestStop: '1_570',
         vehicleId: '1_8217',
@@ -907,11 +924,14 @@ describe('getTrip mapping', () => {
         phase: 'unknown',
         predicted: false,
         position: null,
-        scheduleDeviation: 0,
+        scheduleDeviation: null,
+        status: null,
+        lastKnownLocation: null,
+        lastLocationUpdateTime: null,
         nextStop: null,
         closestStop: null,
         vehicleId: null,
-        lastUpdateTime: 0,
+        lastUpdateTime: null,
       },
       schedule: [
         { stopId: '', stopName: '', arrivalTime: 0, departureTime: 0, distanceAlongTripMeters: 0 },
@@ -1014,6 +1034,9 @@ describe('getVehicles mapping', () => {
         routeShortName: '5',
         tripHeadsign: 'Shoreline',
         position: { lat: 47.61, lon: -122.34 },
+        lastLocationUpdateTime: null,
+        status: null,
+        serviceDateMs: null,
         lastUpdateTime: 1790307100000,
         phase: 'in_progress',
         scheduleDeviation: 60,
@@ -1028,6 +1051,9 @@ describe('getVehicles mapping', () => {
         routeShortName: '44',
         tripHeadsign: 'Ballard',
         position: { lat: 47.66, lon: -122.31 },
+        lastLocationUpdateTime: null,
+        status: null,
+        serviceDateMs: null,
         lastUpdateTime: 1790307000000,
         phase: 'layover_before',
         scheduleDeviation: null,
@@ -1042,6 +1068,9 @@ describe('getVehicles mapping', () => {
         routeShortName: null,
         tripHeadsign: null,
         position: { lat: 47.5, lon: -122.2 },
+        lastLocationUpdateTime: null,
+        status: null,
+        serviceDateMs: null,
         lastUpdateTime: 1790306900000,
         phase: 'unknown',
         scheduleDeviation: null,
@@ -1234,7 +1263,7 @@ describe.each([false, true])('route timetable (legacy=%s)', (legacy) => {
           ),
         }),
         stopTripGroupings: [
-          group('1', row('empty'), row('late', 90000, 91000, 92000)),
+          group(' 1 ', row('empty'), row('late', 90000, 91000, 92000)),
           group('0', row('opposite', 2, 91000, 91500)),
           group('1', row('tieB', 4500), row('tieA', 4500)),
           group(undefined, row('unknownB', 8), row('unknownA', 3)),
@@ -1247,7 +1276,8 @@ describe.each([false, true])('route timetable (legacy=%s)', (legacy) => {
           { id: 's2', name: 'Last' },
         ],
         trips: [
-          { id: 'early', directionId: '1', tripHeadsign: 'Ref', serviceId: 'wk' },
+          { id: 'early', directionId: ' 1 ', tripHeadsign: 'Ref', serviceId: 'wk' },
+          { id: 'unknownA', directionId: '  ' },
           { id: 'late', directionId: '0' },
           { id: 'extra', directionId: '1' },
         ],
@@ -1284,6 +1314,18 @@ describe.each([false, true])('route timetable (legacy=%s)', (legacy) => {
         expect(result.isError).toBeFalsy();
         const { trips, selection } = getScheduleForRoute.output.parse(result.structuredContent);
         expect(trips.map((trip) => trip.tripId)).toEqual(expected);
+        if (Object.keys(selectors).length === 0) {
+          expect(trips.map((trip) => trip.directionId)).toEqual([
+            '1',
+            '1',
+            '1',
+            '1',
+            '1',
+            '0',
+            null,
+            null,
+          ]);
+        }
         const text = result.content
           .filter((block) => block.type === 'text')
           .map((block) => block.text)
@@ -1306,6 +1348,7 @@ describe.each([false, true])('route timetable (legacy=%s)', (legacy) => {
         } else {
           expect(trips[0]).toEqual({
             tripId: 'early',
+            directionId: '1',
             tripHeadsign: 'Ref',
             serviceId: 'wk',
             stopCount: 3,
@@ -1339,7 +1382,11 @@ describe.each([false, true])('route timetable (legacy=%s)', (legacy) => {
     });
     const result = await runToolContract(getScheduleForRoute, { routeId: 'r' });
     expect(result.structuredContent).toMatchObject({
-      trips: [{ tripId: 'c' }, { tripId: 'b' }, { tripId: 'a' }],
+      trips: [
+        { tripId: 'c', directionId: '0' },
+        { tripId: 'b', directionId: '0' },
+        { tripId: 'a', directionId: '0' },
+      ],
     });
     expect(result.content[0]).toMatchObject({
       text: expect.stringMatching(/### Trip c .*### Trip b .*### Trip a /s),
@@ -1490,6 +1537,7 @@ describe.each([false, true])('route timetable (legacy=%s)', (legacy) => {
     });
     expect(result.trips.find((trip) => trip.tripId === 'early')).toEqual({
       tripId: 'early',
+      directionId: '1',
       tripHeadsign: 'Ref',
       serviceId: 'wk',
       stops: [
@@ -1541,6 +1589,7 @@ describe('schedule mapping, sparse payloads', () => {
         {
           tripId: 't',
           tripHeadsign: 'Grouping headsign',
+          directionId: null,
           serviceId: 'stop-service',
           stops: [{ stopId: 's', stopName: 'Legacy stop', arrivalTime: 5, departureTime: 6 }],
         },
@@ -1557,7 +1606,7 @@ describe('schedule mapping, sparse payloads', () => {
     expect(result.structuredContent).toMatchObject({
       routes: [],
       selection: { departureFromMs: 0, total: 0, returned: 0 },
-      notice: expect.stringContaining('No departures matched'),
+      notice: expect.stringContaining('No stop times matched'),
     });
     expect(
       result.content
@@ -1736,7 +1785,7 @@ describe('schedule mapping, sparse payloads', () => {
         .filter((c) => c.type === 'text')
         .map((c) => c.text)
         .join('\n');
-      if (count === 0) expect(text).toContain('No departures matched');
+      if (count === 0) expect(text).toContain('No stop times matched');
       if (output.selection)
         for (const value of Object.values(output.selection)) expect(text).toContain(String(value));
     },
@@ -1930,6 +1979,7 @@ describe('schedule mapping, sparse payloads', () => {
         {
           tripId: 't',
           tripHeadsign: 'Referenced headsign',
+          directionId: null,
           serviceId: 'referenced',
           stops: [
             { stopId: 's', stopName: 'Referenced stop', arrivalTime: 90000, departureTime: 90001 },
@@ -2065,9 +2115,10 @@ describe('schedule mapping, sparse payloads', () => {
     });
     const result = await svc().getScheduleForRoute({ routeId: '1_100229' }, ctx);
     expect(result.trips).toEqual([
-      { tripId: '1_empty', tripHeadsign: '', serviceId: '', stops: [] },
+      { tripId: '1_empty', directionId: null, tripHeadsign: '', serviceId: '', stops: [] },
       {
         tripId: '1_named',
+        directionId: null,
         tripHeadsign: '',
         serviceId: 'wkdy',
         stops: [{ stopId: '1_x', stopName: '1_x', arrivalTime: 60, departureTime: 90 }],
@@ -2089,7 +2140,14 @@ describe('schedule mapping, sparse payloads', () => {
     const result = await svc().getScheduleForRoute({ routeId: '1_100229' }, ctx);
     expect(result.routeShortName).toBe('1_100229');
     expect(result.trips).toEqual([
-      { tripId: '1_t', tripHeadsign: '', serviceId: 'sat', stops: [], stopTimesUnavailable: true },
+      {
+        tripId: '1_t',
+        directionId: null,
+        tripHeadsign: '',
+        serviceId: 'sat',
+        stops: [],
+        stopTimesUnavailable: true,
+      },
     ]);
   });
 });
@@ -2514,20 +2572,20 @@ describe('classifyError', () => {
     expect(err.data).toEqual({ id: 'list' });
   });
 
-  it('an unrecognized Error → ServiceUnavailable naming it, with the error as cause', async () => {
+  it('an unrecognized Error → ServiceUnavailable without message or cause disclosure', async () => {
     const boom = new TypeError('socket hang up');
     h.methods.stop.retrieve.mockRejectedValueOnce(boom);
     const err = await caught(svc().getStop('1_570', ctx));
     expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
-    expect(err.message).toBe('OneBusAway API error: socket hang up');
-    expect(err.cause).toBe(boom);
+    expect(err.message).toBe('OneBusAway API request failed.');
+    expect(err.cause).toBeUndefined();
   });
 
-  it('an unrecognized non-Error value → ServiceUnavailable naming its string form, no cause', async () => {
+  it('an unrecognized non-Error value → ServiceUnavailable without disclosing the value', async () => {
     h.methods.stop.retrieve.mockRejectedValueOnce('upstream went away');
     const err = await caught(svc().getStop('1_570', ctx));
     expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
-    expect(err.message).toBe('OneBusAway API error: upstream went away');
+    expect(err.message).toBe('OneBusAway API request failed.');
     expect(err.cause).toBeUndefined();
   });
 
@@ -2536,5 +2594,6 @@ describe('classifyError', () => {
     const err = await caught(svc().getStop('1_570', ctx));
     expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
     expect(err.message).toBe('Cannot connect to OneBusAway API.');
+    expect(err.cause).toBeUndefined();
   });
 });

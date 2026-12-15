@@ -34,6 +34,7 @@ vi.mock('onebusaway-sdk', () => {
       Object.assign(this, h.methods);
     }
     static NotFoundError = h.NotFoundError;
+    static APIError = class extends Error {};
     static RateLimitError = h.RateLimitError;
     static APIConnectionError = h.APIConnectionError;
     static BadRequestError = h.BadRequestError;
@@ -300,7 +301,14 @@ describe('onebusaway_get_stop_context errors', () => {
   it('an SDK call no test mocked rejects instead of reaching the network', async () => {
     const result = await runToolContract(getStopContext, { stopId: '1_570' });
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.structuredContent)).toContain('Unmocked OneBusAway SDK call');
+    expect(h.methods.arrivalAndDeparture.list).toHaveBeenCalledTimes(1);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        message: 'OneBusAway API request failed.',
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('Unmocked OneBusAway SDK call');
   });
 
   it('upstream 429 → rate_limited, retryable', async () => {

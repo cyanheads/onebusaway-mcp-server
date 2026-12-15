@@ -4,7 +4,8 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { coords, listOrNone, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { coords, EMPTY, heading, listOrNone, orNone } from '@/mcp-server/tools/format-helpers.js';
 import type { Stop } from '@/services/onebusaway/types.js';
 
 /** Route metadata available in the stop response's references. */
@@ -23,15 +24,15 @@ export const stopRoutesSchema = z
 /** Render every complete-stop field, including IDs without reference metadata. */
 export function renderStop(stop: Stop): string[] {
   return [
-    `## ${stop.name}`,
-    `**ID:** ${stop.id} | **Code:** ${orNone(stop.code)}`,
+    heading('##', stop.name),
+    `**ID:** ${inline(stop.id)} | **Code:** ${orNone(stop.code)}`,
     `**Direction:** ${orNone(stop.direction)}`,
     `**Coordinates:** ${coords(stop.lat, stop.lon)}`,
     `**Routes:** ${listOrNone(stop.routeIds)}`,
     `**Route details:** ${listOrNone(
       stop.routes.map(
         (route) =>
-          `${orNone(route.shortName)} (ID: ${route.id}, agency: ${orNone(route.agencyId)})`,
+          `${route.shortName || EMPTY} (ID: ${route.id}, agency: ${route.agencyId || EMPTY})`,
       ),
       '; ',
     )}`,

@@ -6,17 +6,12 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import {
-  McpError,
-  notFound,
-  rateLimited,
-  serviceUnavailable,
-  validationError,
-} from '@cyanheads/mcp-ts-core/errors';
+import { McpError, notFound, rateLimited, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer, type Pacer } from '@cyanheads/mcp-ts-core/utils';
 import OnebusawaySDK from 'onebusaway-sdk';
 import type { ServerConfig } from '@/config/server-config.js';
 import { encodeOneBusAwayId } from './identifier.js';
+import { invalidUpstreamRequest } from './invalid-upstream-request.js';
 import { mapRouteTrips, type RouteScheduleData } from './route-schedule.js';
 import type {
   Agency,
@@ -45,9 +40,6 @@ import type {
  * `baseMs` on the first, doubling per consecutive limit up to `maxMs`.
  */
 const COOLDOWN = { baseMs: 5_000, maxMs: 60_000 };
-
-/** Seconds a caller is told to wait after an upstream rate limit: the first gate hold. */
-const COOLDOWN_SECONDS = COOLDOWN.baseMs / 1000;
 
 /** Absolute backpressure — an arrival behind this many waiters is shed instead of queued. */
 const MAX_QUEUE_DEPTH = 200;
@@ -241,7 +233,13 @@ type RawSituation = {
   reason?: string;
   severity?: string;
   consequenceMessage?: string;
-  allAffects?: Array<{ agencyId?: string; routeId?: string; stopId?: string; tripId?: string }>;
+  allAffects?: Array<{
+    agencyId?: string;
+    directionId?: string | number;
+    routeId?: string;
+    stopId?: string;
+    tripId?: string;
+  }>;
   consequences?: Array<{
     condition?: string;
     conditionDetails?: { diversionStopIds?: string[] };
@@ -310,12 +308,16 @@ function toSituationDetail(entry: RawSituation, refs?: TimezoneReferences): Situ
     reason: entry.reason ?? null,
     severity: entry.severity ?? null,
     consequenceMessage: entry.consequenceMessage ?? null,
-    affects: (entry.allAffects ?? []).map((a) => ({
-      ...(a.agencyId && { agencyId: a.agencyId }),
-      ...(a.routeId && { routeId: a.routeId }),
-      ...(a.stopId && { stopId: a.stopId }),
-      ...(a.tripId && { tripId: a.tripId }),
-    })),
+    affects: (entry.allAffects ?? []).map((a) => {
+      const directionId = a.directionId?.toString().trim();
+      return {
+        ...(a.agencyId && { agencyId: a.agencyId }),
+        ...(a.routeId && { routeId: a.routeId }),
+        ...(directionId && { directionId }),
+        ...(a.stopId && { stopId: a.stopId }),
+        ...(a.tripId && { tripId: a.tripId }),
+      };
+    }),
     consequences: (entry.consequences ?? []).map((c) => ({
       ...(c.condition && { condition: c.condition }),
       ...(c.conditionDetails?.diversionStopIds?.length && {
@@ -325,6 +327,23 @@ function toSituationDetail(entry: RawSituation, refs?: TimezoneReferences): Situ
     activeWindows: entry.activeWindows ?? [],
     url: entry.url?.value ?? null,
   };
+}
+
+/** Sparse locations must have both coordinates. Zero is a valid coordinate. */
+function position(point: { lat?: number; lon?: number } | null | undefined) {
+  return point?.lat != null && point.lon != null ? { lat: point.lat, lon: point.lon } : null;
+}
+
+/** OneBusAway uses zero for unavailable updates. */
+function updateTime(time: number | null | undefined) {
+  return time != null && time > 0 ? time : null;
+}
+
+/** A zero deviation without a vehicle prediction is a placeholder. */
+function vehicleDeviation(
+  status: { predicted: boolean; scheduleDeviation?: number } | null | undefined,
+) {
+  return status?.predicted ? (status.scheduleDeviation ?? null) : null;
 }
 
 /** Maps every upstream arrival at the stop to the domain shape, naming routes from the response's references. */
@@ -347,12 +366,21 @@ function mapArrivals(data: ArrivalsData): ArrivalEntry[] {
       predictedArrivalTime:
         predicted && ad.predictedArrivalTime > 0 ? ad.predictedArrivalTime : null,
       scheduledArrivalTime: ad.scheduledArrivalTime,
-      scheduleDeviation: status?.scheduleDeviation ?? 0,
-      vehicleId: status?.vehicleId ?? null,
-      vehiclePosition:
-        status?.position?.lat != null && status?.position?.lon != null
-          ? { lat: status.position.lat, lon: status.position.lon }
+      scheduledDepartureTime: ad.scheduledDepartureTime ?? null,
+      predictedDepartureTime:
+        predicted && ad.departureEnabled !== false && ad.predictedDepartureTime > 0
+          ? ad.predictedDepartureTime
           : null,
+      arrivalEnabled: ad.arrivalEnabled ?? null,
+      departureEnabled: ad.departureEnabled ?? null,
+      serviceDateMs: ad.serviceDate ?? null,
+      stopSequence: ad.stopSequence ?? null,
+      status: nonBlank(ad.status),
+      scheduleDeviation: vehicleDeviation(status),
+      vehicleId: status?.vehicleId ?? null,
+      vehiclePosition: position(status?.position),
+      lastKnownLocation: position(status?.lastKnownLocation),
+      lastLocationUpdateTime: updateTime(status?.lastLocationUpdateTime),
       stopsAway: ad.numberOfStopsAway,
       tripId: ad.tripId,
       routeId: ad.routeId,
@@ -386,65 +414,25 @@ function collectSituations(
   return { situations, unresolvedIds };
 }
 
-/** Translate upstream rate limits inside the pacer, before returning to any waiters. */
+/** The pacer needs a typed rejection before it can compute the shared delay. */
 function checkRateLimit(err: unknown): void {
   if (err instanceof OnebusawaySDK.RateLimitError) {
-    /**
-     * `retryAfter` is the hint the pacer honors when it closes its shared gate, so
-     * the number the caller is given and the pause queued calls take are the same
-     * one. Consecutive limits double the pause; a caller that returns early is
-     * re-queued behind the gate rather than sent upstream.
-     */
-    throw rateLimited(
-      `OneBusAway rate limit reached. Queued requests pause ${COOLDOWN_SECONDS}s before the next upstream call.`,
-      {
-        reason: 'rate_limited',
-        retryable: true,
-        retryAfter: COOLDOWN_SECONDS,
-        recovery: {
-          hint: `Retry in ${COOLDOWN_SECONDS}s. A single upstream API key is shared across all callers, so the limit is a global budget — calls made sooner queue behind the same pause rather than reaching OneBusAway.`,
-        },
-      },
-      { cause: err },
-    );
+    throw rateLimited('OneBusAway rate limit reached.', { reason: 'rate_limited' });
   }
 }
 
-/** Classifies SDK errors to McpError subclasses. Re-throws McpErrors as-is. */
-function classifyError(
-  err: unknown,
-  entityType: string,
-  entityId: string,
-  notFoundReason?: string,
-): never {
-  if (err instanceof McpError) throw err;
-  if (err instanceof OnebusawaySDK.NotFoundError) {
-    throw notFound(
-      `${entityType} "${entityId}" not found.`,
-      notFoundReason ? notFoundData(entityId, notFoundReason) : { id: entityId },
-    );
-  }
-  checkRateLimit(err);
-  if (err instanceof OnebusawaySDK.APIConnectionError) {
-    throw serviceUnavailable('Cannot connect to OneBusAway API.', {}, { cause: err });
-  }
-  if (err instanceof OnebusawaySDK.BadRequestError) {
-    // The SDK message is `400 <upstream body>`, which carries OBA's `fieldErrors` naming the rejected input.
-    throw validationError(
-      `OneBusAway rejected the request as invalid: ${err.message}`,
-      {
-        retryable: false,
-        recovery: {
-          hint: 'Correct the input named in the field errors and call again — the same request is rejected every time.',
-        },
+/** Report the gate that actually closed, including backoff for consecutive limits. */
+function upstreamRateLimit(retryAfter: number): McpError {
+  return rateLimited(
+    `OneBusAway rate limit reached. Queued requests pause ${retryAfter}s before the next upstream call.`,
+    {
+      reason: 'rate_limited',
+      retryable: true,
+      retryAfter,
+      recovery: {
+        hint: `Retry in ${retryAfter}s. A single upstream API key is shared across all callers, so the limit is a global budget — calls made sooner queue behind the same pause rather than reaching OneBusAway.`,
       },
-      { cause: err },
-    );
-  }
-  throw serviceUnavailable(
-    `OneBusAway API error: ${err instanceof Error ? err.message : String(err)}`,
-    {},
-    { cause: err instanceof Error ? err : undefined },
+    },
   );
 }
 
@@ -495,6 +483,33 @@ export class OneBusAwayService {
     this.pacer.dispose();
   }
 
+  /** SDK messages and cause chains can contain the configured credential. */
+  private classifyError(
+    err: unknown,
+    entityType: string,
+    entityId: string,
+    notFoundReason?: string,
+  ): never {
+    if (err instanceof McpError) throw err;
+    if (err instanceof OnebusawaySDK.NotFoundError) {
+      throw notFound(
+        `${entityType} "${entityId}" not found.`,
+        notFoundReason ? notFoundData(entityId, notFoundReason) : { id: entityId },
+      );
+    }
+    checkRateLimit(err);
+    if (err instanceof OnebusawaySDK.APIConnectionError) {
+      throw serviceUnavailable('Cannot connect to OneBusAway API.');
+    }
+    if (err instanceof OnebusawaySDK.BadRequestError) {
+      throw invalidUpstreamRequest(err.error, this.client.apiKey);
+    }
+    if (err instanceof OnebusawaySDK.APIError && err.status !== undefined) {
+      throw serviceUnavailable(`OneBusAway API error: ${err.status}`);
+    }
+    throw serviceUnavailable('OneBusAway API request failed.');
+  }
+
   /**
    * Runs one upstream request through the process-wide pacer. Error classification
    * happens inside the task on purpose: the `RateLimited` it raises has to cross
@@ -505,8 +520,12 @@ export class OneBusAwayService {
     try {
       return await this.pacer.run(task, { signal: ctx.signal, maxWaitMs: this.maxWaitMs });
     } catch (err) {
-      if (err instanceof McpError && (err.data as { reason?: string })?.reason === 'pacer_shed') {
-        throw shedAsRateLimited(err);
+      if (err instanceof McpError) {
+        const reason = (err.data as { reason?: string })?.reason;
+        if (reason === 'pacer_shed') throw shedAsRateLimited(err);
+        if (reason === 'rate_limited') {
+          throw upstreamRateLimit(Math.ceil(this.pacer.cooldown.remainingMs / 1000));
+        }
       }
       throw err;
     }
@@ -581,11 +600,14 @@ export class OneBusAwayService {
     stop: this.share((id: string) => this.client.stop.retrieve(id)),
     route: this.share((id: string) => this.client.route.retrieve(id)),
     block: this.share((id: string) => this.client.block.retrieve(id)),
-    nearbyStops: this.share((query: OnebusawaySDK.StopsForLocationListParams) =>
-      this.client.stopsForLocation.list(query),
+    // Both location actions accept maxCount even though the SDK omits it from the types.
+    nearbyStops: this.share(
+      (query: OnebusawaySDK.StopsForLocationListParams & { maxCount?: number }) =>
+        this.client.stopsForLocation.list(query),
     ),
-    nearbyRoutes: this.share((query: OnebusawaySDK.RoutesForLocationListParams) =>
-      this.client.routesForLocation.list(query),
+    nearbyRoutes: this.share(
+      (query: OnebusawaySDK.RoutesForLocationListParams & { maxCount?: number }) =>
+        this.client.routesForLocation.list(query),
     ),
     searchStops: this.share((query: OnebusawaySDK.SearchForStopListParams) =>
       this.client.searchForStop.list(query),
@@ -626,21 +648,22 @@ export class OneBusAwayService {
       return { agencies, limitExceeded: resp.data.limitExceeded ?? false };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'agencies', 'list');
+      this.classifyError(err, 'agencies', 'list');
     }
   }
 
   // ----- Stops -----
 
   async findStops(
-    params: { lat: number; lon: number; radius?: number; query?: string },
+    params: { lat: number; lon: number; radius?: number; query?: string; maxCount?: number },
     ctx: Context,
-  ): Promise<{ stops: Stop[]; limitExceeded: boolean }> {
+  ): Promise<{ stops: Stop[]; limitExceeded: boolean; outOfRange?: boolean }> {
     ctx.log.debug('findStops', { lat: params.lat, lon: params.lon });
     try {
       const resp = await this.reads.nearbyStops(ctx, {
         lat: params.lat,
         lon: params.lon,
+        ...(params.maxCount != null && { maxCount: params.maxCount }),
         ...(params.radius != null && { radius: params.radius }),
         ...(params.query && { query: params.query }),
       });
@@ -649,11 +672,12 @@ export class OneBusAwayService {
       const routeMap = indexStopRoutes(resp.data.references?.routes);
       return {
         stops: resp.data.list.map((stop) => normalizeStop(stop, routeMap)),
+        ...(resp.data.outOfRange != null && { outOfRange: resp.data.outOfRange }),
         limitExceeded: resp.data.limitExceeded ?? false,
       };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'stops-for-location', 'query');
+      this.classifyError(err, 'stops-for-location', 'query');
     }
   }
 
@@ -666,31 +690,34 @@ export class OneBusAwayService {
       return normalizeStop(resp.data.entry, indexStopRoutes(resp.data.references?.routes));
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'stop', stopId, 'stop_not_found');
+      this.classifyError(err, 'stop', stopId, 'stop_not_found');
     }
   }
 
   async searchStops(
-    params: { query: string; maxCount?: number },
+    params: { query: string; maxCount?: number; offset?: number },
     ctx: Context,
   ): Promise<{ stops: Stop[]; limitExceeded: boolean }> {
     ctx.log.debug('searchStops', { query: params.query });
     try {
+      const offset = params.offset ?? 0;
+      const end = params.maxCount == null ? undefined : offset + params.maxCount;
       const resp = await this.reads.searchStops(ctx, {
         input: params.query,
-        ...(params.maxCount != null && { maxCount: params.maxCount }),
+        ...(end != null && { maxCount: end }),
       });
-      if (!resp?.data) return { stops: [], limitExceeded: false };
+      if (resp?.code === 404) return { stops: [], limitExceeded: false };
+      if (!resp?.data) throw serviceUnavailable('OneBusAway returned no data for the stop search.');
       const routeMap = indexStopRoutes(resp.data.references?.routes);
       return {
-        stops: resp.data.list.map((stop) => normalizeStop(stop, routeMap)),
+        stops: resp.data.list.slice(offset, end).map((stop) => normalizeStop(stop, routeMap)),
         limitExceeded: resp.data.limitExceeded ?? false,
       };
     } catch (err) {
       // Search 404s carry no information beyond an empty result.
       if (err instanceof OnebusawaySDK.NotFoundError) return { stops: [], limitExceeded: false };
       ctx.signal.throwIfAborted();
-      classifyError(err, 'search/stop', params.query);
+      this.classifyError(err, 'search/stop', params.query);
     }
   }
 
@@ -704,14 +731,16 @@ export class OneBusAwayService {
       latSpan?: number;
       lonSpan?: number;
       query?: string;
+      maxCount?: number;
     },
     ctx: Context,
-  ): Promise<{ routes: Route[]; limitExceeded: boolean }> {
+  ): Promise<{ routes: Route[]; limitExceeded: boolean; outOfRange?: boolean }> {
     ctx.log.debug('findRoutes', { lat: params.lat, lon: params.lon });
     try {
       const resp = await this.reads.nearbyRoutes(ctx, {
         lat: params.lat,
         lon: params.lon,
+        ...(params.maxCount != null && { maxCount: params.maxCount }),
         ...(params.radius != null && { radius: params.radius }),
         ...(params.latSpan != null && { latSpan: params.latSpan }),
         ...(params.lonSpan != null && { lonSpan: params.lonSpan }),
@@ -723,10 +752,14 @@ export class OneBusAwayService {
       const routes = resp.data.list.map((r) =>
         normalizeRoute(r, agencyMap.get(r.agencyId)?.name ?? r.agencyId),
       );
-      return { routes, limitExceeded: resp.data.limitExceeded ?? false };
+      return {
+        routes,
+        ...(resp.data.outOfRange != null && { outOfRange: resp.data.outOfRange }),
+        limitExceeded: resp.data.limitExceeded ?? false,
+      };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'routes-for-location', 'query');
+      this.classifyError(err, 'routes-for-location', 'query');
     }
   }
 
@@ -741,7 +774,7 @@ export class OneBusAwayService {
       return normalizeRoute(entry, agency?.name ?? entry.agencyId);
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'route', routeId, 'route_not_found');
+      this.classifyError(err, 'route', routeId, 'route_not_found');
     }
   }
 
@@ -764,31 +797,35 @@ export class OneBusAwayService {
       return { routes, limitExceeded: resp.data.limitExceeded ?? false };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'agency', agencyId, 'agency_not_found');
+      this.classifyError(err, 'agency', agencyId, 'agency_not_found');
     }
   }
 
   async searchRoutes(
-    params: { query: string; maxCount?: number },
+    params: { query: string; maxCount?: number; offset?: number },
     ctx: Context,
   ): Promise<{ routes: Route[]; limitExceeded: boolean }> {
     ctx.log.debug('searchRoutes', { query: params.query });
     try {
+      const offset = params.offset ?? 0;
+      const end = params.maxCount == null ? undefined : offset + params.maxCount;
       const resp = await this.reads.searchRoutes(ctx, {
         input: params.query,
-        ...(params.maxCount != null && { maxCount: params.maxCount }),
+        ...(end != null && { maxCount: end }),
       });
-      if (!resp?.data) return { routes: [], limitExceeded: false };
+      if (resp?.code === 404) return { routes: [], limitExceeded: false };
+      if (!resp?.data)
+        throw serviceUnavailable('OneBusAway returned no data for the route search.');
       const agencyMap = new Map(resp.data.references.agencies.map((a) => [a.id, a]));
-      const routes = resp.data.list.map((r) =>
-        normalizeRoute(r, agencyMap.get(r.agencyId)?.name ?? r.agencyId),
-      );
+      const routes = resp.data.list
+        .slice(offset, end)
+        .map((r) => normalizeRoute(r, agencyMap.get(r.agencyId)?.name ?? r.agencyId));
       return { routes, limitExceeded: resp.data.limitExceeded ?? false };
     } catch (err) {
       // Search 404s carry no information beyond an empty result.
       if (err instanceof OnebusawaySDK.NotFoundError) return { routes: [], limitExceeded: false };
       ctx.signal.throwIfAborted();
-      classifyError(err, 'search/route', params.query);
+      this.classifyError(err, 'search/route', params.query);
     }
   }
 
@@ -817,7 +854,7 @@ export class OneBusAwayService {
           );
         return map(resp.data, resp.currentTime);
       } catch (err) {
-        classifyError(err, 'stop', params.stopId, 'stop_not_found');
+        this.classifyError(err, 'stop', params.stopId, 'stop_not_found');
       }
     });
   }
@@ -827,7 +864,8 @@ export class OneBusAwayService {
     return this.arrivalsForStop(params, ctx, (data, currentTime) => {
       const stopRef = data.references.stops.find((s) => s.id === params.stopId);
       const arrivals = mapArrivals(data);
-      const situations: Situation[] = collectSituations(data, arrivals).situations.map((s) => ({
+      const { situations: resolved, unresolvedIds } = collectSituations(data, arrivals);
+      const situations: Situation[] = resolved.map((s) => ({
         id: s.id,
         summary: s.summary?.value ?? '',
         description: s.description?.value ?? null,
@@ -841,6 +879,7 @@ export class OneBusAwayService {
         timezone: agencyTimezone(data.references, stopAgencyId(params.stopId)),
         arrivals,
         situations,
+        unresolvedSituationIds: unresolvedIds,
       };
     });
   }
@@ -925,21 +964,21 @@ export class OneBusAwayService {
             blockTripSequence: activeTripId ? (status?.blockTripSequence ?? null) : null,
             phase: status?.phase ?? 'unknown',
             predicted: status?.predicted ?? false,
-            position:
-              status?.position?.lat != null && status?.position?.lon != null
-                ? { lat: status.position.lat, lon: status.position.lon }
-                : null,
-            scheduleDeviation: status?.scheduleDeviation ?? 0,
+            position: position(status?.position),
+            lastKnownLocation: position(status?.lastKnownLocation),
+            lastLocationUpdateTime: updateTime(status?.lastLocationUpdateTime),
+            status: nonBlank(status?.status),
+            scheduleDeviation: vehicleDeviation(status),
             nextStop: status?.nextStop ?? null,
             closestStop: status?.closestStop ?? null,
             vehicleId: status?.vehicleId ?? null,
-            lastUpdateTime: status?.lastUpdateTime ?? 0,
+            lastUpdateTime: updateTime(status?.lastUpdateTime),
           },
           schedule,
           situations: entry.situationIds ?? [],
         };
       } catch (err) {
-        classifyError(err, 'trip', params.tripId, 'trip_not_found');
+        this.classifyError(err, 'trip', params.tripId, 'trip_not_found');
       }
     });
   }
@@ -975,8 +1014,8 @@ export class OneBusAwayService {
           const tripId = v.tripStatus?.activeTripId || v.tripId || null;
           const tripRef = tripId ? tripMap.get(tripId) : undefined;
           const routeId = tripRef?.routeId ?? null;
-          const location = v.location;
-          if (location?.lat == null || location.lon == null) {
+          const location = position(v.location);
+          if (!location) {
             omittedWithoutPosition++;
             if (params.routeId && routeId === params.routeId) omittedWithoutPositionOnRoute++;
             return [];
@@ -991,10 +1030,13 @@ export class OneBusAwayService {
               routeShortName:
                 firstNonEmpty(routeRef?.shortName, routeRef?.nullSafeShortName) || null,
               tripHeadsign: tripRef?.tripHeadsign ?? null,
-              position: { lat: location.lat, lon: location.lon },
+              position: location,
+              status: nonBlank(v.status),
+              serviceDateMs: v.tripStatus?.activeTripId ? (v.tripStatus.serviceDate ?? null) : null,
+              lastLocationUpdateTime: updateTime(v.lastLocationUpdateTime),
               lastUpdateTime: v.lastUpdateTime,
               phase: v.tripStatus?.phase ?? 'unknown',
-              scheduleDeviation: v.tripStatus?.scheduleDeviation ?? null,
+              scheduleDeviation: vehicleDeviation(v.tripStatus),
               orientation: v.tripStatus?.orientation ?? null,
               nextStop: v.tripStatus?.nextStop ?? null,
               predicted: v.tripStatus?.predicted ?? false,
@@ -1015,7 +1057,7 @@ export class OneBusAwayService {
           ...(params.routeId && { omittedWithoutPositionOnRoute }),
         };
       } catch (err) {
-        classifyError(err, 'agency', params.agencyId, 'agency_not_found');
+        this.classifyError(err, 'agency', params.agencyId, 'agency_not_found');
       }
     });
   }
@@ -1110,7 +1152,7 @@ export class OneBusAwayService {
       };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'stop', params.stopId, 'stop_not_found');
+      this.classifyError(err, 'stop', params.stopId, 'stop_not_found');
     }
   }
 
@@ -1164,7 +1206,7 @@ export class OneBusAwayService {
       };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'route', params.routeId, 'route_not_found');
+      this.classifyError(err, 'route', params.routeId, 'route_not_found');
     }
   }
 
@@ -1195,7 +1237,7 @@ export class OneBusAwayService {
 
         return toSituationDetail(entry, resp.data.references);
       } catch (err) {
-        classifyError(err, 'situation', situationId, 'situation_not_found');
+        this.classifyError(err, 'situation', situationId, 'situation_not_found');
       }
     });
   }
@@ -1284,7 +1326,7 @@ export class OneBusAwayService {
       };
     } catch (err) {
       ctx.signal.throwIfAborted();
-      classifyError(err, 'block', blockId, 'block_not_found');
+      this.classifyError(err, 'block', blockId, 'block_not_found');
     }
   }
 }

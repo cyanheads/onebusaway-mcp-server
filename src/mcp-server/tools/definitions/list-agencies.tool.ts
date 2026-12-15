@@ -5,7 +5,8 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { coords, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { coords, heading, orNone, urlOrNone } from '@/mcp-server/tools/format-helpers.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const listAgencies = tool('onebusaway_list_agencies', {
@@ -98,9 +99,9 @@ export const listAgencies = tool('onebusaway_list_agencies', {
       return [{ type: 'text', text: lines.join('\n') }];
     }
     for (const a of result.agencies) {
-      lines.push(`## ${a.name}`);
-      lines.push(`**ID:** ${a.id} | **Timezone:** ${a.timezone}`);
-      lines.push(`**URL:** ${a.url}`);
+      lines.push(heading('##', a.name));
+      lines.push(`**ID:** ${inline(a.id)} | **Timezone:** ${inline(a.timezone)}`);
+      lines.push(`**URL:** ${urlOrNone(a.url)}`);
       lines.push(`**Phone:** ${orNone(a.phone)}`);
       lines.push(
         `**Coverage center:** ${coords(a.coverageCenter.lat, a.coverageCenter.lon)}`,

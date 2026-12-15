@@ -32,6 +32,9 @@ const VEHICLE_FIXTURE = {
   tripHeadsign: 'Downtown Seattle',
   position: { lat: 47.6591234, lon: -122.3151234 },
   lastUpdateTime: NOW_MS,
+  lastLocationUpdateTime: NOW_MS - 1000,
+  serviceDateMs: 1747983600000,
+  status: 'SCHEDULED',
   phase: 'in_progress',
   scheduleDeviation: 60,
   orientation: 270,
@@ -40,6 +43,88 @@ const VEHICLE_FIXTURE = {
 };
 
 describe('getVehicles', () => {
+  it('pages in vehicle ID order without erasing upstream cuts or agency omissions', async () => {
+    mockService.getVehicles.mockResolvedValue({
+      timezone: 'UTC',
+      omittedWithoutPosition: 3,
+      omittedWithoutPositionOnRoute: 2,
+      limitExceeded: true,
+      vehicles: ['c', 'a', 'b'].map((vehicleId) => ({ ...VEHICLE_FIXTURE, vehicleId })),
+    });
+    const result = await runToolContract(getVehicles, {
+      agencyId: '1',
+      routeId: '1_100259',
+      limit: 1,
+      offset: 1,
+    });
+    expect(mockService.getVehicles).toHaveBeenCalledTimes(1);
+    expect(result.structuredContent).toMatchObject({
+      count: 1,
+      total: 3,
+      nextOffset: 2,
+      vehicles: [{ vehicleId: 'b' }],
+      omittedWithoutPosition: 3,
+      omittedWithoutPositionOnRoute: 2,
+      limitExceeded: true,
+    });
+    const text = contentText(result.content);
+    expect(text).toContain('**nextOffset:** 2');
+    expect(text).toContain('**Total matches:** 3');
+    expect(text).toContain('## Vehicle b');
+    expect(text).toContain('fresh snapshot');
+    expect(text).toContain('cannot recover');
+    expect(text).toContain('3 agency records omitted');
+  });
+
+  it('keeps final, exhausted and clamped pages distinct', async () => {
+    mockService.getVehicles.mockResolvedValue({
+      timezone: 'UTC',
+      omittedWithoutPosition: 0,
+      limitExceeded: false,
+      vehicles: [VEHICLE_FIXTURE],
+    });
+    const last = await runToolContract(getVehicles, { agencyId: '1', limit: 2500, offset: 0 });
+    expect(last.structuredContent).toMatchObject({ count: 1, total: 1 });
+    expect(last.structuredContent).not.toHaveProperty('nextOffset');
+    expect(last.structuredContent).not.toHaveProperty('notice');
+    const past = await runToolContract(getVehicles, { agencyId: '1', limit: 2501, offset: 2 });
+    expect(past.structuredContent).toMatchObject({
+      vehicles: [],
+      count: 0,
+      total: 1,
+      notice: expect.stringMatching(/reduced from 2501 to 2500.*exhausted/),
+    });
+    expect(contentText(past.content)).not.toMatch(/no active|not be running/i);
+  });
+
+  it('defaults to the first hundred matches', async () => {
+    mockService.getVehicles.mockResolvedValue({
+      timezone: 'UTC',
+      omittedWithoutPosition: 0,
+      limitExceeded: false,
+      vehicles: Array.from({ length: 101 }, (_, i) => ({
+        ...VEHICLE_FIXTURE,
+        vehicleId: String(i),
+      })),
+    });
+    const result = await runToolContract(getVehicles, { agencyId: '1' });
+    expect(result.structuredContent).toMatchObject({
+      count: 100,
+      total: 101,
+      nextOffset: 100,
+      notice: expect.stringContaining('fresh snapshot'),
+    });
+  });
+
+  it.each([{ limit: 0 }, { limit: 1.1 }, { offset: -1 }, { offset: 0.5 }])(
+    'rejects invalid page input %j before dispatch',
+    async (fields) => {
+      const result = await runToolContract(getVehicles, { agencyId: '1', ...fields });
+      expect(result.isError).toBe(true);
+      expect(mockService.getVehicles).not.toHaveBeenCalled();
+    },
+  );
+
   it('scopes empty route guidance to the requested vehicle agency', async () => {
     mockService.getVehicles.mockResolvedValue({
       timezone: 'UTC',
@@ -63,6 +148,7 @@ describe('getVehicles', () => {
     const text = (
       getVehicles.format!({
         timezone: 'UTC',
+        total: 1,
         omittedWithoutPosition: 0,
         vehicles: [{ ...VEHICLE_FIXTURE, orientation: 90 }],
         limitExceeded: false,
@@ -130,6 +216,7 @@ describe('getVehicles', () => {
   it('enriches with notice when no vehicles found', async () => {
     const ctx = createToolContext(getVehicles);
     mockService.getVehicles.mockResolvedValue({
+      total: 0,
       omittedWithoutPosition: 0,
       vehicles: [],
       limitExceeded: false,
@@ -144,6 +231,7 @@ describe('getVehicles', () => {
   it('enriches with truncation notice when limitExceeded', async () => {
     const ctx = createToolContext(getVehicles);
     mockService.getVehicles.mockResolvedValue({
+      total: 1,
       omittedWithoutPosition: 0,
       vehicles: [VEHICLE_FIXTURE],
       limitExceeded: true,
@@ -157,6 +245,7 @@ describe('getVehicles', () => {
   it('passes optional routeId to service', async () => {
     const ctx = createToolContext(getVehicles);
     mockService.getVehicles.mockResolvedValue({
+      total: 0,
       omittedWithoutPosition: 0,
       vehicles: [],
       limitExceeded: false,
@@ -172,6 +261,7 @@ describe('getVehicles', () => {
   it('omits empty routeId from service call', async () => {
     const ctx = createToolContext(getVehicles);
     mockService.getVehicles.mockResolvedValue({
+      total: 0,
       omittedWithoutPosition: 0,
       vehicles: [],
       limitExceeded: false,
@@ -194,6 +284,7 @@ describe('getVehicles', () => {
   it('formats vehicles with ID, route, and exact position', () => {
     const output = {
       timezone: 'UTC',
+      total: 1,
       omittedWithoutPosition: 0,
       vehicles: [VEHICLE_FIXTURE],
       limitExceeded: false,
@@ -217,6 +308,7 @@ describe('getVehicles', () => {
     const text = (
       getVehicles.format!({
         timezone: 'UTC',
+        total: 1,
         omittedWithoutPosition: 0,
         vehicles: [VEHICLE_FIXTURE],
         limitExceeded: false,
@@ -232,6 +324,7 @@ describe('getVehicles', () => {
     const text = (
       getVehicles.format!({
         timezone: 'UTC',
+        total: 1,
         omittedWithoutPosition: 0,
         vehicles: [onTime],
         limitExceeded: false,
@@ -244,6 +337,7 @@ describe('getVehicles', () => {
     const text = (
       getVehicles.format!({
         timezone: 'UTC',
+        total: 0,
         omittedWithoutPosition: 0,
         vehicles: [],
         limitExceeded: false,
@@ -258,6 +352,7 @@ describe('getVehicles', () => {
     const text = (
       getVehicles.format!({
         timezone: 'UTC',
+        total: 1,
         omittedWithoutPosition: 0,
         vehicles: [VEHICLE_FIXTURE],
         limitExceeded: true,
@@ -282,6 +377,7 @@ describe('getVehicles', () => {
     const text = (
       getVehicles.format!({
         timezone: 'UTC',
+        total: 1,
         omittedWithoutPosition: 0,
         vehicles: [sparse],
         limitExceeded: false,

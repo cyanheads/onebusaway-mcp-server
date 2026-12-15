@@ -5,21 +5,23 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
 import {
   applyArrivalWindow,
   arrivalSchema,
   arrivalsInput,
   emptyWindowAdvice,
-  fmtTime,
+  noteMissingAlerts,
   renderArrival,
 } from '@/mcp-server/tools/arrivals-shared.js';
-import { orNone } from '@/mcp-server/tools/format-helpers.js';
+import { heading, noticeTrailer, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { reportTime } from '@/mcp-server/tools/telemetry.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const getArrivals = tool('onebusaway_get_arrivals', {
   title: 'Get Real-Time Arrivals',
   description:
-    'Real-time arrivals and departures at a stop. Returns predicted arrival times, current vehicle schedule deviation, vehicle positions, and active service alerts. The predicted boolean on each arrival indicates whether GPS tracking backs the estimate — predicted=false means schedule-only. Use tripId from results for follow-up onebusaway_get_trip calls. Stop IDs use agency-prefixed format: {agencyId}_{localId} (e.g. "1_75403").',
+    'Real-time arrivals and departures at a stop. Check status for cancellation and departureEnabled for trip endings. Compare predicted and scheduled times at this stop separately from the current vehicle deviation. Vehicle positions can be estimates. Use tripId and serviceDateMs when available for onebusaway_get_trip. Includes active service alerts. Stop IDs use agency-prefixed format: {agencyId}_{localId} (e.g. "1_75403").',
   annotations: { readOnlyHint: true },
   input: arrivalsInput,
   output: z.object({
@@ -53,7 +55,7 @@ export const getArrivals = tool('onebusaway_get_arrivals', {
           .describe('A single active service alert.'),
       )
       .describe(
-        'Active service alerts at this stop — those attached to the stop itself and those referenced by its arrivals, each listed once.',
+        'Resolved service alerts on the stop or its arrivals, each listed once. See notice for unresolved IDs.',
       ),
   }),
   errors: [
@@ -89,10 +91,13 @@ export const getArrivals = tool('onebusaway_get_arrivals', {
     notice: z
       .string()
       .optional()
-      .describe('Applied input reductions and guidance when no arrivals were found.'),
+      .describe(
+        'Applied input reductions, unresolved alert IDs and guidance when no arrivals were found.',
+      ),
   },
 
   enrichmentTrailer: {
+    ...noticeTrailer,
     windowMinutes: {
       render: (w) => `**Window:** −${w.before} min / +${w.after} min`,
     },
@@ -101,7 +106,10 @@ export const getArrivals = tool('onebusaway_get_arrivals', {
   async handler(input, ctx) {
     const notices: string[] = [];
     const window = applyArrivalWindow(input, ctx, notices);
-    const result = await getOneBusAwayService().getArrivals(window, ctx);
+    const { unresolvedSituationIds, ...result } = await getOneBusAwayService().getArrivals(
+      window,
+      ctx,
+    );
     ctx.log.info('getArrivals completed', {
       stopId: input.stopId,
       count: result.arrivals.length,
@@ -113,6 +121,7 @@ export const getArrivals = tool('onebusaway_get_arrivals', {
       count: result.arrivals.length,
       windowMinutes: { before: window.minutesBefore, after: window.minutesAfter },
     });
+    noteMissingAlerts(unresolvedSituationIds, notices);
     if (result.arrivals.length === 0) {
       notices.push(
         `No arrivals found at ${input.stopId} between ${window.minutesBefore} minutes ago and ${window.minutesAfter} minutes from now. ${emptyWindowAdvice(window.minutesAfter)}`,
@@ -125,9 +134,9 @@ export const getArrivals = tool('onebusaway_get_arrivals', {
 
   format: (result) => {
     const lines: string[] = [
-      `## Arrivals at ${result.stopName} (${result.stopId})`,
-      `**Current time:** ${fmtTime(result.currentTime, result.timezone)} (${result.currentTime})`,
-      `**Timezone:** ${result.timezone}`,
+      heading('##', `Arrivals at ${result.stopName} (${result.stopId})`),
+      `**Current time:** ${reportTime(result.currentTime, result.timezone)}`,
+      `**Timezone:** ${inline(result.timezone)}`,
       `**Arrivals:** ${result.arrivals.length}`,
     ];
 
@@ -140,9 +149,9 @@ export const getArrivals = tool('onebusaway_get_arrivals', {
     if (result.situations.length > 0) {
       lines.push('\n## Service Alerts');
       for (const s of result.situations) {
-        lines.push(`\n### ${s.summary} (${s.id})`);
+        lines.push('', heading('###', `${s.summary} (${s.id})`));
         lines.push(`**Description:** ${orNone(s.description)}`);
-        lines.push(`**Timezone:** ${s.timezone}`);
+        lines.push(`**Timezone:** ${inline(s.timezone)}`);
       }
     }
 

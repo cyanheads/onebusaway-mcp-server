@@ -6,16 +6,18 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
 import { alertDetailShape, renderAlertDetail } from '@/mcp-server/tools/alert-shared.js';
 import {
   applyArrivalWindow,
   arrivalSchema,
   arrivalsInput,
   emptyWindowAdvice,
-  fmtTime,
+  noteMissingAlerts,
   renderArrival,
 } from '@/mcp-server/tools/arrivals-shared.js';
-import { coords, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { coords, noticeTrailer, orNone } from '@/mcp-server/tools/format-helpers.js';
+import { reportTime } from '@/mcp-server/tools/telemetry.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const getStopContext = tool('onebusaway_get_stop_context', {
@@ -95,6 +97,7 @@ export const getStopContext = tool('onebusaway_get_stop_context', {
   },
 
   enrichmentTrailer: {
+    ...noticeTrailer,
     windowMinutes: {
       render: (w) => `**Window:** −${w.before} min / +${w.after} min`,
     },
@@ -122,11 +125,7 @@ export const getStopContext = tool('onebusaway_get_stop_context', {
         `The response carried no details for stop ${input.stopId}, so stop is null — fetch them with onebusaway_get_stop.`,
       );
     }
-    if (unresolvedSituationIds.length > 0) {
-      notices.push(
-        `Alert ID${unresolvedSituationIds.length > 1 ? 's' : ''} ${unresolvedSituationIds.join(', ')} ${unresolvedSituationIds.length > 1 ? 'were' : 'was'} referenced at this stop but missing from the response — fetch with onebusaway_get_alert.`,
-      );
-    }
+    noteMissingAlerts(unresolvedSituationIds, notices);
     if (result.arrivals.length === 0) {
       notices.push(
         `No arrivals at ${input.stopId} between ${window.minutesBefore} minutes ago and ${window.minutesAfter} minutes from now. ${emptyWindowAdvice(window.minutesAfter)}`,
@@ -141,18 +140,16 @@ export const getStopContext = tool('onebusaway_get_stop_context', {
     const lines: string[] = ['## Stop'];
     const stop = result.stop;
     if (stop) {
-      lines.push(`**Name:** ${stop.name}`);
-      lines.push(`**ID:** ${stop.id} | **Code:** ${orNone(stop.code)}`);
+      lines.push(`**Name:** ${inline(stop.name)}`);
+      lines.push(`**ID:** ${inline(stop.id)} | **Code:** ${orNone(stop.code)}`);
       lines.push(`**Direction:** ${orNone(stop.direction)}`);
       lines.push(`**Coordinates:** ${coords(stop.lat, stop.lon)}`);
       lines.push(`**Wheelchair:** ${stop.wheelchairBoarding}`);
     } else {
       lines.push('**Stop details:** none');
     }
-    lines.push(`**Timezone:** ${result.timezone}`);
-    lines.push(
-      `**Current time:** ${fmtTime(result.currentTime, result.timezone)} (${result.currentTime})`,
-    );
+    lines.push(`**Timezone:** ${inline(result.timezone)}`);
+    lines.push(`**Current time:** ${reportTime(result.currentTime, result.timezone)}`);
 
     lines.push(`\n## Arrivals (${result.arrivals.length})`);
     if (result.arrivals.length === 0) lines.push('**Arrivals:** none');
