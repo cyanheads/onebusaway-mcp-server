@@ -36,6 +36,7 @@ await createApp({
   name: 'onebusaway-mcp-server',
   title: 'onebusaway-mcp-server',
   sessionMode: 'stateless',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   decodeResourceParams: true,
   // Public hosted catalog — serve full inventory without auth gate.
   landing: { requireAuth: false },

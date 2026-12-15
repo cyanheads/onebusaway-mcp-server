@@ -20,6 +20,9 @@
 /devcheck.config.json
 /logs/
 /.cache/
+/.vitest/
+/node_modules/.vitest-cache/
+/.tsbuildinfo*
 /coverage/
 /tests/
 /Dockerfile
