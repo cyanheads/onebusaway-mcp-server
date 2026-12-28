@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.7.0](changelog/0.7.x/0.7.0.md) — 2026-12-28
+
+Browse agency alerts beyond the arrival window, inspect stops by destination and filter vehicle reports by vehicle ID or presence of a trip ID.
+
 ## [0.6.0](changelog/0.6.x/0.6.0.md) — 2026-12-14 · ⚠️ Breaking · 🛡️ Security
 
 Page stop and route searches, agency routes and vehicles. Check cancellations, departures and location reports separately from predictions.

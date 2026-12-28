@@ -1,6 +1,6 @@
 # onebusaway-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 06:19:09
+Generated on: 2026-12-28 14:09:12
 
 ```text
 onebusaway-mcp-server/
@@ -30,6 +30,7 @@ onebusaway-mcp-server/
 │   ├── 0.4.x/
 │   ├── 0.5.x/
 │   ├── 0.6.x/
+│   ├── 0.7.x/
 │   └── template.md
 ├── docs/
 │   ├── design.md
@@ -138,7 +139,6 @@ onebusaway-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   ├── split-changelog.ts
 │   └── tree.ts
@@ -170,11 +170,13 @@ onebusaway-mcp-server/
 │   │       │   ├── get-trip.tool.ts
 │   │       │   ├── get-vehicles.tool.ts
 │   │       │   ├── list-agencies.tool.ts
+│   │       │   ├── list-alerts.tool.ts
 │   │       │   ├── list-routes-for-agency.tool.ts
 │   │       │   ├── search-routes.tool.ts
 │   │       │   └── search-stops.tool.ts
 │   │       ├── alert-shared.ts
 │   │       ├── arrivals-shared.ts
+│   │       ├── fold-route-name.ts
 │   │       ├── format-helpers.ts
 │   │       ├── page-by-id.ts
 │   │       ├── read-limits.ts
@@ -183,10 +185,14 @@ onebusaway-mcp-server/
 │   │       └── telemetry.ts
 │   ├── services/
 │   │   └── onebusaway/
+│   │       ├── alert-feed.ts
+│   │       ├── decode-alert-feed.ts
 │   │       ├── identifier.ts
 │   │       ├── invalid-upstream-request.ts
 │   │       ├── onebusaway-service.ts
 │   │       ├── route-schedule.ts
+│   │       ├── route-stops.ts
+│   │       ├── timetable-response.ts
 │   │       └── types.ts
 │   └── index.ts
 ├── tests/
@@ -204,10 +210,12 @@ onebusaway-mcp-server/
 │   │   └── clean-mcpb.test.ts
 │   ├── services/
 │   │   └── onebusaway/
+│   │       ├── alert-feed.test.ts
 │   │       ├── identifier.test.ts
 │   │       ├── onebusaway-service-mapping.test.ts
 │   │       ├── onebusaway-service.test.ts
 │   │       ├── pending-reads.test.ts
+│   │       ├── schedule-selection.test.ts
 │   │       └── upstream-error-classification.test.ts
 │   ├── tools/
 │   │   ├── agencies.tool.test.ts
@@ -217,11 +225,14 @@ onebusaway-mcp-server/
 │   │   ├── discovery.tool.test.ts
 │   │   ├── edge-cases.tool.test.ts
 │   │   ├── error-contracts.tool.test.ts
+│   │   ├── fold-route-name.test.ts
 │   │   ├── format-parity.helper.ts
 │   │   ├── input-validation.tool.test.ts
+│   │   ├── list-alerts.tool.test.ts
 │   │   ├── markdown.tool.test.ts
 │   │   ├── page-by-id.test.ts
 │   │   ├── read-markdown.mjs
+│   │   ├── route-stops.tool.test.ts
 │   │   ├── routes.tool.test.ts
 │   │   ├── schedules.tool.test.ts
 │   │   ├── security.tool.test.ts
