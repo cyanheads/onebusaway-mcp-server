@@ -23,6 +23,7 @@ import { getStopContext } from './mcp-server/tools/definitions/get-stop-context.
 import { getTrip } from './mcp-server/tools/definitions/get-trip.tool.js';
 import { getVehicles } from './mcp-server/tools/definitions/get-vehicles.tool.js';
 import { listAgencies } from './mcp-server/tools/definitions/list-agencies.tool.js';
+import { listAlerts } from './mcp-server/tools/definitions/list-alerts.tool.js';
 import { listRoutesForAgency } from './mcp-server/tools/definitions/list-routes-for-agency.tool.js';
 import { searchRoutes } from './mcp-server/tools/definitions/search-routes.tool.js';
 import { searchStops } from './mcp-server/tools/definitions/search-stops.tool.js';
@@ -51,6 +52,7 @@ await createApp({
     listRoutesForAgency,
     getArrivals,
     getStopContext,
+    listAlerts,
     getAlert,
     getTrip,
     getBlock,
@@ -62,7 +64,7 @@ await createApp({
   prompts: [],
   skills: 'skills',
   instructions:
-    'OneBusAway provides stops, routes, arrivals, vehicles, alerts, and timetables for the configured instance (Puget Sound by default). Pass instance-specific raw IDs exactly as discovery tools return them. Use stop context for arrivals plus available alert detail, and follow notices for unresolved references. Check cancellations and trip ends before suggesting a departure. Carry tripId and any non-null serviceDateMs from an arrival or vehicle into trip lookup and a non-null block ID into block lookup. Use geographic discovery or agency route listings when name search returns no results or fails. For stop codes, use onebusaway_find_stops with nearby coordinates and the code as query. Check the match distance. Vehicle queries use the vehicle ID’s agency namespace, which can differ from the route agency. To continue a page, pass nextOffset as offset with the same filters. Requests share an upstream API-key budget. Honor rate-limit retry guidance. See onebusaway-guide for selection and interpretation.',
+    'OneBusAway provides stops, routes, arrivals, vehicles, alerts, and timetables for the configured instance (Puget Sound by default). Pass instance-specific raw IDs exactly as discovery tools return them. Use stop context for arrivals and attached alerts. For disruptions outside the arrival window, use onebusaway_list_alerts where the instance exports GTFS-realtime alerts. Feed IDs may differ from onebusaway_get_alert situation IDs. Follow notices for unresolved references. Check cancellations and trip ends before suggesting a departure. Carry tripId and any non-null serviceDateMs from an arrival or vehicle into trip lookup and a non-null block ID into block lookup. Use geographic discovery or agency route listings when name search returns no results or fails. For stop codes, use onebusaway_find_stops with nearby coordinates and the code as query. Check the match distance. Vehicle queries use the vehicle ID’s agency namespace, which can differ from the route agency. To continue a page, pass nextOffset as offset with the same filters. Requests share an upstream API-key budget. Honor rate-limit retry guidance. See onebusaway-guide for selection and interpretation.',
   setup() {
     // The SDK's own logger writes credential-bearing URLs directly to stdout.
     if (process.env.DEBUG === 'true') delete process.env.DEBUG;
@@ -74,6 +76,7 @@ await createApp({
         searchStops,
         searchRoutes,
         listRoutesForAgency,
+        listAlerts,
         getVehicles,
         getArrivals,
         getStopContext,

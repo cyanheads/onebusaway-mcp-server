@@ -42,7 +42,7 @@ export const findStops = tool('onebusaway_find_stops', {
       .string()
       .optional()
       .describe(
-        'Optional stop code filter (the number printed on the stop sign, e.g. "75403"). If no candidate lies inside the square, OneBusAway can return its closest match outside it.',
+        'Optional stop code filter (the number printed on the stop sign, e.g. "75403"). Blank means no filter. If no candidate lies inside the square, OneBusAway can return its closest match outside it.',
       ),
   }),
   output: z.object({
@@ -115,13 +115,14 @@ export const findStops = tool('onebusaway_find_stops', {
     const notices: string[] = [];
     const maxCount = applyReadLimit('maxCount', input.maxCount, readCaps.nearbyStops, ctx, notices);
     const radius = applyReadLimit('radius', input.radius, readCaps.radius, ctx, notices);
+    const query = input.query?.trim() ? input.query : undefined;
     const result = await getOneBusAwayService().findStops(
       {
         lat: input.lat,
         lon: input.lon,
         maxCount,
         radius,
-        ...(input.query && { query: input.query }),
+        ...(query && { query }),
       },
       ctx,
     );
@@ -141,7 +142,7 @@ export const findStops = tool('onebusaway_find_stops', {
     });
     const [candidate] = stops;
     if (
-      input.query &&
+      query &&
       candidate &&
       stops.length === 1 &&
       (Math.abs(candidate.lat - input.lat) * radians * earthRadiusMeters > radius ||
@@ -156,7 +157,7 @@ export const findStops = tool('onebusaway_find_stops', {
       limitExceeded: result.limitExceeded,
     });
 
-    ctx.enrich({ count: result.stops.length, ...(input.query && { query: input.query }) });
+    ctx.enrich({ count: result.stops.length, ...(query && { query }) });
     if (result.outOfRange) {
       notices.push(
         'This location is outside the configured instance’s coverage. Check onebusaway_list_agencies for coverage areas.',
@@ -167,8 +168,8 @@ export const findStops = tool('onebusaway_find_stops', {
           ? ' Try a larger radius or a different location.'
           : ' Try a different location.';
       notices.push(
-        input.query
-          ? `No stops found with code "${input.query}" within ${radius}m on each axis. Verify the code.${advice}`
+        query
+          ? `No stops found with code "${query}" within ${radius}m on each axis. Verify the code.${advice}`
           : `No stops found within ${radius}m on each axis.${advice}`,
       );
     }

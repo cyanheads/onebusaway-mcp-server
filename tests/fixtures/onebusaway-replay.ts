@@ -10,12 +10,13 @@ import {
 } from '@/services/onebusaway/onebusaway-service.js';
 
 /** Register per-suite hooks and collect each test's requests in dispatch order. */
-export function replayOneBusAway(body: () => unknown) {
+export function replayOneBusAway(body: (url: URL) => unknown) {
   const requests: URLSearchParams[] = [];
   const server = createServer((req, res) => {
-    requests.push(new URL(req.url!, 'http://localhost').searchParams);
+    const url = new URL(req.url!, 'http://localhost');
+    requests.push(url.searchParams);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body()));
+    res.end(JSON.stringify(body(url)));
   });
   beforeAll(async () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

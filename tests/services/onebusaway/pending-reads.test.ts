@@ -24,10 +24,10 @@ import {
 const requests: URL[] = [];
 let status: number;
 let payload: unknown;
-let onRequest: (() => void) | undefined;
-const upstream = createServer((req, res) => {
+let onRequest: (() => void | Promise<void>) | undefined;
+const upstream = createServer(async (req, res) => {
   requests.push(new URL(req.url!, 'http://localhost'));
-  onRequest?.();
+  await onRequest?.();
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(JSON.stringify(payload));
 });
@@ -402,6 +402,60 @@ async function queueReads() {
   return (controller = new AbortController()) =>
     service.listAgencies(createMockContext({ signal: controller.signal }));
 }
+
+it('stops an unfinished route inventory when its dispatch deadline expires', async () => {
+  const service = setup();
+  payload = { data: { entry: { stopIds: [] } } };
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  onRequest = () => deadline.abort();
+  try {
+    await expect(service.getRouteStops('1_102615', createMockContext())).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+    });
+    expect(requests).toHaveLength(1);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
+it.each([0, 1])(
+  'releases cancelled stop-group caller %i while the shared body is pending',
+  async (index) => {
+    const service = setup();
+    payload = { data: { entry: { stopIds: [] } } };
+    const controllers = [new AbortController(), new AbortController()];
+    const reason = requestCancelled('No longer needed');
+    const reached = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const settled: number[] = [];
+    onRequest = () => {
+      controllers[index]!.abort(reason);
+      reached.resolve();
+      return resume.promise;
+    };
+    const calls = controllers.map((controller, i) =>
+      service
+        .getRouteStops('1_102615', createMockContext({ signal: controller.signal }))
+        .finally(() => {
+          settled.push(i);
+        }),
+    );
+    const done = Promise.allSettled(calls);
+    await reached.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const beforeResponse = [...settled];
+    resume.resolve();
+    const outcomes = await done;
+    expect(beforeResponse).toEqual([index]);
+    expect(outcomes[index]).toMatchObject({ status: 'rejected', reason });
+    expect(outcomes[1 - index]).toMatchObject({
+      status: 'fulfilled',
+      value: { stopGroupings: [] },
+    });
+    expect(requests).toHaveLength(1);
+  },
+);
 
 it('cancels the first queued caller independently and preserves a dispatched read', async () => {
   const read = await queueReads();

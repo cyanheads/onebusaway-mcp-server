@@ -6,6 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
+import { foldRouteName } from '@/mcp-server/tools/fold-route-name.js';
 import { heading, noticeTrailer, orNone, urlOrNone } from '@/mcp-server/tools/format-helpers.js';
 import { pageById } from '@/mcp-server/tools/page-by-id.js';
 import { applyReadLimit, readCaps, readLimit } from '@/mcp-server/tools/read-limits.js';
@@ -22,7 +23,7 @@ export const listRoutesForAgency = tool('onebusaway_list_routes_for_agency', {
       .string()
       .optional()
       .describe(
-        'Case-insensitive literal substring of short name, long name or description. Omit or send an empty string for all routes.',
+        'Case-insensitive substring of short name, long name or description. Also matches variants in spacing, accents, dashes and quotes, including spaces around dashes and slashes. Omit or send an empty string for all routes. Whitespace alone is invalid.',
       ),
     offset: z
       .number()
@@ -116,13 +117,16 @@ export const listRoutesForAgency = tool('onebusaway_list_routes_for_agency', {
   async handler(input, ctx) {
     if (input.query && !input.query.trim()) throw ctx.fail('blank_query');
     const query = input.query?.toLowerCase();
+    const folded = query && foldRouteName(query);
     const notices: string[] = [];
     const limit = applyReadLimit('limit', input.limit, readCaps.agencyRoutes, ctx, notices);
     const result = await getOneBusAwayService().listRoutesForAgency(input.agencyId, ctx);
     const matches = query
       ? result.routes.filter((route) =>
-          [route.shortName, route.longName, route.description].some((value) =>
-            value.toLowerCase().includes(query),
+          [route.shortName, route.longName, route.description].some(
+            (value) =>
+              value.toLowerCase().includes(query) ||
+              (folded && foldRouteName(value).includes(folded)),
           ),
         )
       : result.routes;

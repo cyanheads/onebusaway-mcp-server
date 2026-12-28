@@ -84,15 +84,18 @@ export function applyArrivalWindow(
   };
 }
 
-/**
- * Next step for an empty arrivals window. Names `minutesAfter` only while the call
- * can still raise it; at the cap, the schedule tool is the one lever left.
- */
+/** Both tools resolve the same union of references from one response. */
+export const alertCoverage =
+  'Resolved alerts referenced by the stop or by returned arrivals, each listed once. Other arrivals can carry additional alerts. See notice for unresolved IDs.';
+
+/** Suggest a wider window only when the caller can still raise minutesAfter. */
 export function emptyWindowAdvice(minutesAfter: number): string {
   const schedule = 'onebusaway_get_schedule_for_stop for scheduled service on this date';
-  return minutesAfter < readCaps.minutesAfter
-    ? `Try increasing minutesAfter (up to ${readCaps.minutesAfter}), or check ${schedule}.`
-    : `${readCaps.minutesAfter} minutes is the widest real-time window — check ${schedule}.`;
+  const advice =
+    minutesAfter < readCaps.minutesAfter
+      ? `Try increasing minutesAfter (up to ${readCaps.minutesAfter}), or check ${schedule}.`
+      : `minutesAfter is at its maximum of ${readCaps.minutesAfter}. Check ${schedule}.`;
+  return `${advice} This window misses alerts attached only to arrivals. Try onebusaway_list_alerts where supported.`;
 }
 
 /** One arrival or departure at the queried stop. */

@@ -18,11 +18,13 @@ import {
   deviation,
   lastKnownLocation,
   reportTime,
+  snapshotTime,
   telemetryFields,
   vehicleCoordinates,
 } from '@/mcp-server/tools/telemetry.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
+import { datedTripRecovery } from '@/services/onebusaway/timetable-response.js';
 
 export const getTrip = tool('onebusaway_get_trip', {
   title: 'Get Trip Status',
@@ -39,7 +41,7 @@ export const getTrip = tool('onebusaway_get_trip', {
       .min(0)
       .optional()
       .describe(
-        'Service date as Unix milliseconds (midnight local time) — a non-negative integer. Pass serviceDateMs from the same arrival or vehicle row as tripId when available. Omit to use today.',
+        'Service date as Unix milliseconds (midnight local time) — a non-negative integer. Pass serviceDateMs from the same arrival or vehicle row as tripId when available. If omitted, OneBusAway selects a run. Always check the returned serviceDateMs.',
       ),
     includeSchedule: z
       .boolean()
@@ -47,6 +49,7 @@ export const getTrip = tool('onebusaway_get_trip', {
       .describe('Whether to include the full stop sequence with times. Defaults to true.'),
   }),
   output: z.object({
+    currentTime: snapshotTime,
     timezone: z
       .string()
       .describe('Validated timezone of the trip route agency, or UTC when unavailable or invalid.'),
@@ -135,8 +138,7 @@ export const getTrip = tool('onebusaway_get_trip', {
       reason: 'trip_not_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'Trip ID not found or not active for the service date.',
-      recovery:
-        'Verify the tripId from an arrivals response. For a completed trip, call onebusaway_get_schedule_for_route with its routeId, tripId and includeStopTimes set to true for the full sequence.',
+      recovery: datedTripRecovery,
       thrownBy: 'service',
     },
     {
@@ -190,6 +192,7 @@ export const getTrip = tool('onebusaway_get_trip', {
       `**Route ID:** ${inline(result.routeId ?? 'unknown')}`,
       `**Service date (Unix ms):** ${result.serviceDateMs ?? 'unknown'}`,
       `**Timezone:** ${inline(result.timezone)}`,
+      `**Current time:** ${reportTime(result.currentTime, result.timezone, 'datetime')}`,
       '\n## Vehicle status',
       `**Active trip ID:** ${orNone(s.activeTripId)}`,
       `**Block trip sequence:** ${orNone(s.blockTripSequence)}`,
@@ -197,7 +200,7 @@ export const getTrip = tool('onebusaway_get_trip', {
       `**Active trip status:** ${orNone(s.status)}`,
       `**Schedule deviation:** ${deviation(s.scheduleDeviation)}`,
       `**Last known location:** ${coordsOrNone(s.lastKnownLocation)}`,
-      `**Last location update:** ${reportTime(s.lastLocationUpdateTime, result.timezone)}`,
+      `**Last location update:** ${reportTime(s.lastLocationUpdateTime, result.timezone, 'datetime')}`,
     ];
 
     lines.push(`**Block:** ${orNone(result.blockId)}`);
@@ -205,7 +208,7 @@ export const getTrip = tool('onebusaway_get_trip', {
     lines.push(`**Position:** ${coordsOrNone(s.position)}`);
     lines.push(`**Next stop:** ${orNone(s.nextStop)}`);
     lines.push(`**Closest stop:** ${orNone(s.closestStop)}`);
-    lines.push(`**Last update:** ${reportTime(s.lastUpdateTime, result.timezone)}`);
+    lines.push(`**Last update:** ${reportTime(s.lastUpdateTime, result.timezone, 'datetime')}`);
 
     if (result.situations.length > 0) {
       lines.push(`**Active alerts:** ${listOrNone(result.situations)}`);

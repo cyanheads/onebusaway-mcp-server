@@ -15,6 +15,33 @@ let body: unknown;
 const requests = replayOneBusAway(() => body);
 const window = { stopId: '1_570', minutesBefore: 5, minutesAfter: 35 };
 
+it.each([[], ['1_94915']].map((ids) => ({ ids })))(
+  'keeps only stop references $ids with no arrivals',
+  async ({ ids }) => {
+    const fixture = arrivalsFixture();
+    fixture.data.entry.situationIds = ids;
+    fixture.data.entry.arrivalsAndDepartures = [];
+    body = fixture;
+    const input = { ...window, minutesBefore: 0, minutesAfter: 0 };
+    const arrivals = await runToolContract(getArrivals, input);
+    const context = await runToolContract(getStopContext, input);
+    expect(requests).toHaveLength(2);
+    const alerts = ids.map((id) => ({ id }));
+    expect(arrivals.structuredContent).toMatchObject({ situations: alerts, arrivals: [] });
+    expect(context.structuredContent).toMatchObject({ alerts, arrivals: [] });
+    for (const result of [arrivals, context]) {
+      expect(contentText(result.content)).not.toContain('1_94118');
+      for (const id of ids) expect(contentText(result.content)).toContain(id);
+      for (const fragment of ['only to arrivals', 'onebusaway_list_alerts', 'where supported']) {
+        expect(result.structuredContent).toMatchObject({
+          notice: expect.stringContaining(fragment),
+        });
+        expect(contentText(result.content)).toContain(fragment);
+      }
+    }
+  },
+);
+
 it('keeps summaries light and needs no recovery for fully resolved alerts', async () => {
   body = arrivalsFixture();
   const result = await runToolContract(getArrivals, window);

@@ -44,6 +44,13 @@ const STOP_FIXTURE = {
 // ---- findStops ----
 
 describe('findStops', () => {
+  it('does not claim a closest code match for a blank filter outside the square', async () => {
+    mockService.findStops.mockResolvedValue({ stops: [STOP_FIXTURE], limitExceeded: false });
+    const result = await runToolContract(findStops, { lat: 47.6, lon: -122.3, query: '\t ' });
+    expect(result.structuredContent).toMatchObject({ count: 1 });
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(JSON.stringify(result.content)).not.toContain('closest code match');
+  });
   it('reports the applied radius and retains the cap on an empty result', async () => {
     mockService.findStops.mockResolvedValue({ stops: [], limitExceeded: false });
     const result = await runToolContract(findStops, {

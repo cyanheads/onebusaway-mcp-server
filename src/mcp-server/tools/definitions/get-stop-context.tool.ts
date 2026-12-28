@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
 import { alertDetailShape, renderAlertDetail } from '@/mcp-server/tools/alert-shared.js';
 import {
+  alertCoverage,
   applyArrivalWindow,
   arrivalSchema,
   arrivalsInput,
@@ -23,7 +24,7 @@ import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.j
 export const getStopContext = tool('onebusaway_get_stop_context', {
   title: 'Get Stop Context',
   description:
-    'Get stop details, real-time arrivals, and available details for alerts on the stop or its arrivals from one upstream response. Use onebusaway_get_stop for served-route IDs and available route summaries. Pass a raw agency-prefixed stop ID (e.g. "1_75403").',
+    'Get stop details, real-time arrivals and full alerts in one request. Alerts cover only the stop and returned arrivals. Other disruptions can be missing. Use onebusaway_get_stop for served-route IDs and available route summaries. Pass a raw agency-prefixed stop ID (e.g. "1_75403").',
   annotations: { readOnlyHint: true },
   input: arrivalsInput,
   output: z.object({
@@ -56,9 +57,7 @@ export const getStopContext = tool('onebusaway_get_stop_context', {
       .describe('Arrivals and departures at this stop within the requested time window.'),
     alerts: z
       .array(z.object(alertDetailShape).describe('One service alert, in full detail.'))
-      .describe(
-        'Service alerts on this stop or on any arrival in the window, each listed once — including alerts whose affected arrivals fall outside the window.',
-      ),
+      .describe(alertCoverage),
   }),
   errors: [
     {

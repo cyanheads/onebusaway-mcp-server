@@ -253,12 +253,15 @@ describe('onebusaway_get_stop_context sparse payloads', () => {
     expect(text).toContain(structured.notice!);
   });
 
-  it('no arrivals at the 240 cap → the notice points only to the schedule tool', async () => {
+  it('no arrivals at the 240 cap → suggest schedule and alert discovery', async () => {
     const payload = arrivalsFixture();
     payload.data.entry.arrivalsAndDepartures = [];
     const { structured, text } = await run(payload, { stopId: '1_570', minutesAfter: 240 });
+    expect(structured.notice).toContain('minutesAfter is at its maximum of 240');
+    expect(text).toContain('minutesAfter is at its maximum of 240');
     expect(structured.notice).toMatch(/No arrivals at 1_570/);
     expect(structured.notice).not.toMatch(/(increas|widen)\w* minutesAfter/i);
+    expect(structured.notice).toContain('onebusaway_list_alerts');
     expect(structured.notice).toContain('onebusaway_get_schedule_for_stop');
     expect(text).toContain(structured.notice!);
   });

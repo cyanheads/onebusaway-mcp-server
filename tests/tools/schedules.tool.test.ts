@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getScheduleForRoute } from '@/mcp-server/tools/definitions/get-schedule-for-route.tool.js';
 import { getScheduleForStop } from '@/mcp-server/tools/definitions/get-schedule-for-stop.tool.js';
 import { formatEpoch } from '@/mcp-server/tools/format-helpers.js';
+import { contentText, expectContentParity } from './format-parity.helper.js';
 import { createToolContext } from './tool-context.helper.js';
 
 vi.mock('@/services/onebusaway/onebusaway-service.js', () => ({
@@ -92,6 +93,28 @@ const ROUTE_SCHEDULE = {
 // ---- getScheduleForStop ----
 
 describe('getScheduleForStop', () => {
+  it.each([
+    { date: '2027-04-07', total: undefined, coverage: true },
+    { date: '2027-04-07', total: 0, coverage: true },
+    { date: '2027-04-07', total: 31, coverage: false },
+    { date: '', total: undefined, coverage: false },
+    { date: undefined, total: 0, coverage: false },
+  ])('limits coverage advice to dated empty timetables %j', async ({ date, total, coverage }) => {
+    mockService.getScheduleForStop.mockResolvedValue({
+      ...STOP_SCHEDULE,
+      routes: [],
+      ...(total !== undefined && { selection: { routeId: 'r', total, returned: 0 } }),
+    });
+    const result = await runToolContract(getScheduleForStop, {
+      stopId: '1_75403',
+      date,
+      ...(total !== undefined && { routeId: 'r' }),
+    });
+    expect(result.structuredContent).toMatchObject({ notice: expect.any(String) });
+    for (const text of [JSON.stringify(result.structuredContent), contentText(result.content)])
+      expect(text.includes('timetable coverage')).toBe(coverage);
+  });
+
   it.each(['time', 'date', 'datetime'] as const)(
     'formats %s with explicit zones independently of host TZ',
     (kind) => {
@@ -295,6 +318,78 @@ describe('getScheduleForStop', () => {
 // ---- getScheduleForRoute ----
 
 describe('getScheduleForRoute', () => {
+  it('retains every trip without paging and uses a hundred only for offset alone', async () => {
+    mockService.getScheduleForRoute.mockResolvedValue({
+      ...ROUTE_SCHEDULE,
+      trips: Array.from({ length: 301 }, (_, i) => ({
+        ...ROUTE_SCHEDULE.trips[0]!,
+        tripId: String(i),
+      })),
+    });
+    const args = { routeId: '1_100259' };
+    const unpaged = await runToolContract(getScheduleForRoute, args);
+    expect(unpaged.structuredContent).toMatchObject({ tripCount: 301 });
+    expect(unpaged.structuredContent).not.toHaveProperty('total');
+    expect(unpaged.structuredContent).not.toHaveProperty('count');
+    expect(unpaged.structuredContent).not.toHaveProperty('nextOffset');
+    const trips = getScheduleForRoute.output.parse(unpaged.structuredContent).trips;
+    expect(trips).toHaveLength(301);
+    const combined = [];
+    for (const offset of [0, 100, 200, 300, 301, 302]) {
+      const page = await runToolContract(getScheduleForRoute, { ...args, offset });
+      const rows = getScheduleForRoute.output.parse(page.structuredContent).trips;
+      expect(page.structuredContent).toMatchObject({
+        total: 301,
+        tripCount: 301,
+        count: offset < 300 ? 100 : offset === 300 ? 1 : 0,
+      });
+      combined.push(...rows);
+      const text = contentText(page.content);
+      expect(text).toContain('**Total matches:** 301');
+      if (offset < 300) {
+        expect(page.structuredContent).toMatchObject({ nextOffset: offset + 100 });
+        expect(text).toContain(`offset=${offset + 100}`);
+      } else {
+        expect(page.structuredContent).not.toHaveProperty('nextOffset');
+        expect(text).not.toContain('Continue');
+        if (offset > 300) expect(text).toContain('exhausted');
+      }
+    }
+    expect(combined).toEqual(trips);
+    const large = await runToolContract(getScheduleForRoute, { ...args, limit: 5000 });
+    expect(large.structuredContent).toMatchObject({ total: 301, count: 301, trips });
+  });
+
+  it('keeps missing times alongside continuation guidance', async () => {
+    const trip = ROUTE_SCHEDULE.trips[0]!;
+    const selection = { directionId: '0', total: 5, returned: 2 };
+    mockService.getScheduleForRoute.mockResolvedValue({
+      ...ROUTE_SCHEDULE,
+      selection,
+      trips: [
+        { ...trip, stops: [], stopTimesUnavailable: true },
+        { ...trip, tripId: 'later' },
+      ],
+    });
+    const result = await runToolContract(getScheduleForRoute, {
+      routeId: '1_100259',
+      directionId: '0',
+      limit: 1,
+      includeStopTimes: true,
+    });
+    expect(result.structuredContent).toMatchObject({
+      selection,
+      total: 2,
+      count: 1,
+      nextOffset: 1,
+      tripCount: 2,
+      trips: [{ tripId: 'trip_abc', stops: [] }],
+      notice: expect.stringContaining('Stop times unavailable'),
+    });
+    expect(contentText(result.content)).toContain('offset=1');
+    expectContentParity(result.content, result.structuredContent);
+  });
+
   it.each([true, false])(
     'shows direction even when includeStopTimes is %s',
     async (includeStopTimes) => {
@@ -341,6 +436,12 @@ describe('getScheduleForRoute', () => {
   });
 
   it.each([
+    { limit: 0 },
+    { limit: 1.2 },
+    { offset: -1 },
+    { offset: 0.5 },
+    { directionId: true },
+    { directionId: '0', tripId: 't', departureFromSec: 1 },
     { tripId: 't', departureFromSec: 0 },
     { tripId: 't', departureBeforeSec: 1 },
     { departureFromSec: 2, departureBeforeSec: 1 },
@@ -348,7 +449,10 @@ describe('getScheduleForRoute', () => {
     { departureFromSec: -1 },
     { departureBeforeSec: 1.5 },
   ])('rejects invalid route selector %j before I/O', async (selectors) => {
-    const result = await runToolContract(getScheduleForRoute, { routeId: 'r', ...selectors });
+    const result = await runToolContract(getScheduleForRoute, {
+      routeId: 'r',
+      ...selectors,
+    } as never);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({ error: { code: -32602 } });
     expect(result.content.length).toBeGreaterThan(0);

@@ -24,7 +24,10 @@ export const searchRoutes = tool('onebusaway_search_routes', {
     'Search for routes by name or number on instances that support name search. Returns matching routes with IDs. For route discovery use onebusaway_find_routes near the service area or onebusaway_list_routes_for_agency with a known agency ID.',
   annotations: { readOnlyHint: true },
   input: z.object({
-    query: z.string().min(1).describe('Route name or number (e.g. "44", "Link", or "RapidRide").'),
+    query: z
+      .string()
+      .min(1)
+      .describe('Nonblank route name or number (e.g. "44", "Link", or "RapidRide").'),
     offset: z
       .number()
       .int()
@@ -78,6 +81,12 @@ export const searchRoutes = tool('onebusaway_search_routes', {
 
   errors: [
     {
+      reason: 'blank_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The query contains only whitespace.',
+      recovery: 'Enter a route name or number such as "44" in query.',
+    },
+    {
       reason: 'invalid_search_prefix',
       code: JsonRpcErrorCode.ValidationError,
       when: `The offset plus applied maxCount exceeds OneBusAway’s ${maxSearchPrefix} limit.`,
@@ -108,6 +117,7 @@ export const searchRoutes = tool('onebusaway_search_routes', {
   enrichmentTrailer: noticeTrailer,
 
   async handler(input, ctx) {
+    if (!input.query.trim()) throw ctx.fail('blank_query');
     const notices: string[] = [];
     const maxCount = applyReadLimit('maxCount', input.maxCount, readCaps.routes, ctx, notices);
     if (input.offset + maxCount > maxSearchPrefix) throw ctx.fail('invalid_search_prefix');

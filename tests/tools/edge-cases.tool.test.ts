@@ -441,6 +441,7 @@ describe('getVehicles edge cases', () => {
     };
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         omittedWithoutPosition: 0,
         vehicles: [veryLate],
@@ -484,6 +485,7 @@ describe('getVehicles edge cases', () => {
     };
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         omittedWithoutPosition: 0,
         vehicles: [v1, v2],
@@ -514,6 +516,7 @@ describe('getVehicles edge cases', () => {
     };
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         omittedWithoutPosition: 0,
         vehicles: [v],
@@ -532,6 +535,7 @@ describe('getTrip edge cases', () => {
   const unavailable = { status: null, lastKnownLocation: null, lastLocationUpdateTime: null };
   it('formats trip with active situation IDs', () => {
     const tripWithAlerts = {
+      currentTime: NOW_MS,
       timezone: 'UTC',
       routeId: '1_100259',
       serviceDateMs: NOW_MS,
@@ -562,6 +566,7 @@ describe('getTrip edge cases', () => {
 
   it('renders null status fields as explicit "none", never omitted or "null"', () => {
     const noPos = {
+      currentTime: null,
       timezone: 'UTC',
       routeId: null,
       serviceDateMs: null,
@@ -607,6 +612,7 @@ describe('getTrip edge cases', () => {
       distanceAlongTripMeters: i * 200,
     }));
     const bigTrip = {
+      currentTime: NOW_MS,
       timezone: 'UTC',
       routeId: '1_100259',
       serviceDateMs: NOW_MS,

@@ -100,6 +100,7 @@ describe('getArrivals', () => {
     );
     expect(text).toContain('onebusaway_get_schedule_for_stop');
     expect(text).not.toMatch(/increase minutesAfter/i);
+    expect(text).toContain('onebusaway_list_alerts');
   });
 
   it('returns arrivals result from service', async () => {
@@ -147,7 +148,7 @@ describe('getArrivals', () => {
     expect(notice).toContain('onebusaway_get_schedule_for_stop');
   });
 
-  it('empty window at the 240 cap: points only to the schedule tool, not to minutesAfter', async () => {
+  it('empty window at the 240 cap suggests schedule and alert discovery', async () => {
     const ctx = createToolContext(getArrivals);
     mockService.getArrivals.mockResolvedValue({ ...ARRIVALS_RESULT, arrivals: [] });
     await getArrivals.handler(
@@ -156,7 +157,9 @@ describe('getArrivals', () => {
     );
     const notice = getEnrichment(ctx).notice as string;
     expect(notice).toMatch(/no arrivals/i);
+    expect(notice).toContain('minutesAfter is at its maximum of 240');
     expect(notice).not.toMatch(/(increas|widen)\w* minutesAfter/i);
+    expect(notice).toContain('onebusaway_list_alerts');
     expect(notice).toContain('onebusaway_get_schedule_for_stop');
   });
 

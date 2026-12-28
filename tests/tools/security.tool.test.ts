@@ -318,6 +318,7 @@ describe('getVehicles security', () => {
   it('format output does not contain API key', async () => {
     const text = (
       getVehicles.format!({
+        currentTime: null,
         timezone: 'UTC',
         omittedWithoutPosition: 0,
         total: 0,
@@ -336,6 +337,7 @@ describe('getVehicles security', () => {
 describe('getTrip security', () => {
   it('format output does not contain API key', () => {
     const result = {
+      currentTime: null,
       tripId: 'trip_abc',
       routeId: '1_100259',
       serviceDateMs: null,

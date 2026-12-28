@@ -44,7 +44,7 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
     timezone: z
       .string()
       .describe(
-        'Validated timezone of the queried stop agency, or UTC when unavailable or invalid.',
+        'Stop agency timezone. If its agency reference is absent, use the common valid timezone of all scheduled routes before selection. Otherwise fall back to UTC.',
       ),
     selection: stopSelectionSchema
       .optional()
@@ -164,11 +164,17 @@ export const getScheduleForStop = tool('onebusaway_get_schedule_for_stop', {
       routeCount: result.routes.length,
     });
     if (result.routes.length === 0) {
-      ctx.enrich.notice(
-        result.selection
-          ? 'No stop times matched the applied selection in this response.'
-          : `No scheduled stop times for stop ${input.stopId}${input.date ? ` on ${input.date}` : ' today'}. Service may not operate on this date.`,
-      );
+      const notices: string[] = [];
+      if (result.selection)
+        notices.push('No stop times matched the applied selection in this response.');
+      if (!result.selection?.total) {
+        notices.push(
+          `No scheduled stop times for stop ${input.stopId}${input.date ? ` on ${input.date}` : ' today'}. Service may not operate on this date.`,
+        );
+        if (input.date)
+          notices.push('The date may also be outside timetable coverage. Try a date nearer today.');
+      }
+      ctx.enrich.notice(notices.join(' '));
     }
 
     return result;

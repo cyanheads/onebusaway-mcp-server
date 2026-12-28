@@ -801,6 +801,7 @@ describe('getTrip mapping', () => {
 
   it('populated: maps status and names each scheduled stop from references', async () => {
     h.methods.tripDetails.retrieve.mockResolvedValueOnce({
+      currentTime: 1790233270000,
       data: {
         references: {
           trips: [
@@ -856,6 +857,7 @@ describe('getTrip mapping', () => {
     });
     expect(result).toEqual({
       tripId: '1_trip',
+      currentTime: 1790233270000,
       timezone: 'UTC',
       routeShortName: '5',
       routeId: '1_100229',
@@ -912,6 +914,7 @@ describe('getTrip mapping', () => {
     });
     expect(result).toEqual({
       tripId: '1_trip',
+      currentTime: null,
       timezone: 'UTC',
       routeShortName: '',
       routeId: null,
@@ -1194,7 +1197,7 @@ describe('getVehicles mapping', () => {
         expect(text).toContain('**Orientation (0=east, counter-clockwise):** 90°');
       } else {
         expect(output.vehicles).toEqual([]);
-        expect(text).toContain('No active vehicles');
+        expect(text).toContain('No vehicles with coordinates');
       }
     },
   );
@@ -2274,6 +2277,7 @@ describe('getBlock mapping', () => {
     ]);
     for (const slot of [output, ...output.alternateConfigurations]) {
       for (const row of slot.trips) {
+        if (!('blockStopTimes' in row)) throw new Error('Expected full block trips by default');
         expect(row.blockStopTimes).toMatchObject([
           { stopId: 'south', stopName: 'South Station', pickupType: 0, dropOffType: 2 },
           { stopId: 'north', stopName: null },
@@ -2353,7 +2357,10 @@ describe('getBlock mapping', () => {
         configurationCounts: [0, 1, 1].map((total, index) => ({ total, returned: perSlot[index] })),
       });
       for (const config of output.alternateConfigurations)
-        if (returned > 0) expect(config.trips[0]?.blockStopTimes).toHaveLength(2);
+        if (returned > 0)
+          expect(config.trips[0]).toMatchObject({
+            blockStopTimes: [expect.anything(), expect.anything()],
+          });
       const text = result.content
         .filter((c) => c.type === 'text')
         .map((c) => c.text)

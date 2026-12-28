@@ -12,11 +12,11 @@ import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.j
 export const getAlert = tool('onebusaway_get_alert', {
   title: 'Get Service Alert Detail',
   description:
-    'Fetch full detail for a service alert (situation) by ID. Returns the summary, description, reason (e.g. detour, construction), affected stops, routes and directions, consequence description, and active time windows. Look for alert IDs in the notice, arrivals[].situationIds or situations[].id from onebusaway_get_arrivals.',
+    'Fetch full detail for a service alert (situation) by ID. Returns the summary, description, reason, affected stops, routes and directions, consequences and active time windows. Find IDs in the notice, arrivals[].situationIds or situations[].id from onebusaway_get_arrivals. IDs from onebusaway_list_alerts work when the feed and REST API share IDs.',
   annotations: { readOnlyHint: true },
   input: z.object({
     situationId: oneBusAwayIdSchema.describe(
-      'Situation ID from an unresolved alert notice, situations[].id or arrivals[].situationIds[].',
+      'Situation ID from an unresolved alert notice, situations[].id, arrivals[].situationIds[] or a matching onebusaway_list_alerts feed.',
     ),
   }),
   output: z.object(alertDetailShape),
@@ -26,7 +26,7 @@ export const getAlert = tool('onebusaway_get_alert', {
       code: JsonRpcErrorCode.NotFound,
       when: 'Situation ID does not exist on this instance.',
       recovery:
-        'Check the alert ID against notice, situations[].id and arrivals[].situationIds in onebusaway_get_arrivals.',
+        'Feed IDs can differ. Check the alert ID against notice, situations[].id and arrivals[].situationIds in onebusaway_get_arrivals.',
       thrownBy: 'service',
     },
     {

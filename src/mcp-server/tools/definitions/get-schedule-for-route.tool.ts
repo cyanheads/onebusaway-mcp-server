@@ -59,15 +59,37 @@ function clock(seconds: number | null, exact = true): string {
   return exact ? `${fmtTimeSec(seconds)} [${seconds}s]` : fmtTimeSec(seconds);
 }
 
+const directionId = z
+  .string()
+  .optional()
+  .describe(
+    'Exact direction ID from a trip in this timetable. Omit or leave blank to include every direction, including unknowns.',
+  );
+
 /** Select whole trips before reducing their stop sequences to endpoints. */
 export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
   title: 'Get Route Schedule',
   description:
-    'Scheduled trips for a route and date (default today), summarized by stop count and endpoints. Use includeStopTimes for full sequences. Select an exact tripId or any departure in a half-open GTFS-seconds interval, including intermediate stops. Selection reports counts before and after filtering. Without selectors all trips are returned. For live predictions at a specific stop use onebusaway_get_arrivals.',
+    'Scheduled trips for a route and date (default today), summarized by stop count and endpoints. Use includeStopTimes for full sequences. Filter by directionId, then an exact tripId or any departure in a half-open GTFS-seconds interval, including intermediate stops. All matches are returned unless limit or offset is supplied. For live predictions use onebusaway_get_arrivals.',
   annotations: { readOnlyHint: true },
   input: z
     .object({
       ...tripSelectorFields,
+      directionId,
+      limit: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe('Trips per page. Defaults to 100 only when offset is supplied.'),
+      offset: z
+        .number()
+        .int()
+        .nonnegative()
+        .optional()
+        .describe(
+          'Matching trips to skip. Defaults to zero when limit is supplied. Use nextOffset to continue.',
+        ),
       includeStopTimes: z
         .boolean()
         .default(false)
@@ -96,7 +118,26 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
       .describe(
         'Validated timezone of the referenced route agency, or UTC when unavailable or invalid.',
       ),
+    total: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('Matching trips before paging, only on paged calls.'),
+    count: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('Trips on this page, only on paged calls.'),
+    nextOffset: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('Offset of the next page when more matches remain.'),
     selection: tripSelectionSchema
+      .extend({ directionId })
       .optional()
       .describe(
         'Applied selectors and trip counts before and after local selection; absent without selectors.',
@@ -154,6 +195,14 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
   }),
   errors: [
     {
+      reason: 'service_date_out_of_range',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The requested service date is outside timetable coverage.',
+      recovery: 'Try a date nearer today or omit date for today’s timetable.',
+      retryable: false,
+      thrownBy: 'service',
+    },
+    {
       reason: 'route_not_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'Route ID does not exist on this instance.',
@@ -179,16 +228,25 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
       .string()
       .optional()
       .describe('Date parameter used for the schedule request, if specified.'),
-    tripCount: z.number().describe('Number of trips for this route on this date.'),
-    notice: z.string().optional().describe('Guidance for empty results or missing stop sequences.'),
+    tripCount: z.number().describe('Matching trips on this date before paging.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('Page guidance, empty results or missing stop sequences.'),
   },
 
   enrichmentTrailer: noticeTrailer,
 
   async handler(input, ctx) {
-    const { uncertainTripIds, ...result } = await getOneBusAwayService().getScheduleForRoute(
+    const {
+      uncertainTripIds,
+      availableDirectionIds,
+      trips: matches,
+      ...metadata
+    } = await getOneBusAwayService().getScheduleForRoute(
       {
         routeId: input.routeId,
+        ...(input.directionId?.trim() && { directionId: input.directionId }),
         ...(input.date && { date: input.date }),
         ...(input.tripId?.trim() && { tripId: input.tripId }),
         ...(input.departureFromSec !== undefined && { departureFromSec: input.departureFromSec }),
@@ -198,39 +256,56 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
       },
       ctx,
     );
+    const total = matches.length;
+    const paged = input.limit !== undefined || input.offset !== undefined;
+    const offset = input.offset ?? 0;
+    const page = paged ? matches.slice(offset, offset + (input.limit ?? 100)) : matches;
+    const end = offset + page.length;
+    const result = {
+      ...metadata,
+      ...(paged && { total, count: page.length }),
+      ...(end < total && { nextOffset: end }),
+    };
     ctx.log.info('getScheduleForRoute completed', {
       routeId: input.routeId,
-      tripCount: result.trips.length,
+      tripCount: total,
     });
 
     ctx.enrich({
       queriedRoute: input.routeId,
       ...(input.date && { date: input.date }),
-      tripCount: result.trips.length,
+      tripCount: total,
     });
+    const notices: string[] = [];
     if (uncertainTripIds) {
-      ctx.enrich.notice(
+      notices.push(
         `Departure times unavailable for trips: ${uncertainTripIds.join(', ')}. Their match against this window is unknown.`,
       );
-    } else if (result.trips.length === 0) {
-      ctx.enrich.notice(
-        result.selection
-          ? 'No trips matched the applied selection in this response.'
-          : `No trips found for route ${input.routeId}${input.date ? ` on ${input.date}` : ' today'}. Service may not operate on this date.`,
+    } else if (availableDirectionIds) {
+      notices.push(
+        availableDirectionIds.length
+          ? `No trips matched this direction. Known direction IDs: ${availableDirectionIds.join(', ')}. Omit directionId to include all trips.`
+          : 'All trip directions are unknown. Omit directionId to include these trips.',
       );
+    } else if (!total) {
+      if (result.selection?.total)
+        notices.push('No trips matched the applied selection in this response.');
+      else
+        notices.push(
+          `${result.selection ? 'No trips matched. ' : ''}No trips found for route ${input.routeId}${input.date ? ` on ${input.date}` : ' today'}. Service may not operate on this date.`,
+        );
     }
+    if (total && !page.length)
+      notices.push('The matching trip list is exhausted. Use a smaller offset.');
+    if (result.nextOffset !== undefined)
+      notices.push(`Continue with offset=${result.nextOffset} and the same date and selectors.`);
 
-    if (input.includeStopTimes) {
-      const missing: string[] = [];
-      const trips = result.trips.map(({ stopTimesUnavailable, ...trip }) => {
+    const missing: string[] = [];
+    const trips = page.map(({ stops, stopTimesUnavailable, ...trip }) => {
+      if (input.includeStopTimes) {
         if (stopTimesUnavailable) missing.push(trip.tripId);
-        return trip;
-      });
-      if (missing.length)
-        ctx.enrich.notice(`Stop times unavailable for trips: ${missing.join(', ')}.`);
-      return { ...result, trips };
-    }
-    const trips = result.trips.map(({ stops, stopTimesUnavailable, ...trip }) => {
+        return { ...trip, stops };
+      }
       const first = stops[0];
       const last = stops.at(-1);
       return {
@@ -244,6 +319,8 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
           : null,
       };
     });
+    if (missing.length) notices.push(`Stop times unavailable for trips: ${missing.join(', ')}.`);
+    if (notices.length) ctx.enrich.notice(notices.join(' '));
     return { ...result, trips };
   },
 
@@ -253,8 +330,10 @@ export const getScheduleForRoute = tool('onebusaway_get_schedule_for_route', {
       heading('##', `Schedule for Route ${result.routeShortName} (${result.routeId})`),
       `**Timezone:** ${inline(result.timezone)}`,
       `**Service date:** ${serviceDateStr} (${result.serviceDateMs})`,
-      `**Trips:** ${result.trips.length}`,
+      `**Trips:** ${result.count ?? result.trips.length}`,
     ];
+    if (result.total !== undefined) lines.push(`**Total matches:** ${result.total}`);
+    if (result.nextOffset !== undefined) lines.push(`**nextOffset:** ${result.nextOffset}`);
     if (result.selection) lines.push(renderSelection(result.selection));
     for (const t of result.trips) {
       lines.push(

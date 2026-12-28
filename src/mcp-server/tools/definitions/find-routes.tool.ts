@@ -20,7 +20,7 @@ import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.j
 export const findRoutes = tool('onebusaway_find_routes', {
   title: 'Find Routes Near Location',
   description:
-    'Find transit routes near a location, optionally filtered by name or number. Returns routes with IDs, short names, and descriptions. Use routeId values to fetch schedules, vehicles, or stop sequences.',
+    'Find transit routes near a location, optionally filtered by name or number. Use routeId to fetch schedules or vehicles. For stop groupings call onebusaway_get_route with includeStops=true.',
   annotations: { readOnlyHint: true },
   input: z.object({
     lat: z.number().min(-90).max(90).describe('Latitude of the search center, in [-90, 90].'),
@@ -55,7 +55,9 @@ export const findRoutes = tool('onebusaway_find_routes', {
     query: z
       .string()
       .optional()
-      .describe('Filter by route name or number (e.g. "44" or "Link Light Rail").'),
+      .describe(
+        'Filter by route name or number (e.g. "44" or "Link Light Rail"). Blank means no filter.',
+      ),
   }),
   output: z.object({
     routes: z
@@ -144,13 +146,14 @@ export const findRoutes = tool('onebusaway_find_routes', {
         `${ignored} was ignored because ${missing} is missing. Used radius=${area.radius} m.`,
       );
     }
+    const query = input.query?.trim() ? input.query : undefined;
     const result = await getOneBusAwayService().findRoutes(
       {
         lat: input.lat,
         lon: input.lon,
         maxCount,
         ...area,
-        ...(input.query && { query: input.query }),
+        ...(query && { query }),
       },
       ctx,
     );
@@ -159,7 +162,7 @@ export const findRoutes = tool('onebusaway_find_routes', {
       limitExceeded: result.limitExceeded,
     });
 
-    ctx.enrich({ count: result.routes.length, ...(input.query && { query: input.query }) });
+    ctx.enrich({ count: result.routes.length, ...(query && { query }) });
     if (result.outOfRange) {
       notices.push(
         'This location is outside the configured instance’s coverage. Check onebusaway_list_agencies for coverage areas.',
@@ -172,8 +175,8 @@ export const findRoutes = tool('onebusaway_find_routes', {
             ? 'Try a larger radius or a different location.'
             : 'Try a different location.';
       notices.push(
-        input.query
-          ? `No routes returned for "${input.query}". ${advice} You can also try a different query.`
+        query
+          ? `No routes returned for "${query}". ${advice} You can also try a different query.`
           : `No routes found nearby. ${advice}`,
       );
     }

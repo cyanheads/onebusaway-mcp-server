@@ -12,6 +12,7 @@ import { applyReadLimit, readCaps, readLimit } from '@/mcp-server/tools/read-lim
 import {
   deviation,
   reportTime,
+  snapshotTime,
   telemetryFields,
   tripServiceDate,
   vehicleCoordinates,
@@ -20,9 +21,9 @@ import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 export const getVehicles = tool('onebusaway_get_vehicles', {
-  title: 'Get Real-Time Vehicle Positions',
+  title: 'Get Vehicle Positions',
   description:
-    'Browse agency vehicles with coordinates in vehicle ID order, optionally filtered by route. Positions may be estimates. Check status and the last location report, and use nextOffset to continue. Records missing coordinates are counted separately. Use agencyId values from onebusaway_list_agencies.',
+    'Browse agency vehicles with coordinates in vehicle ID order. Combine routeId, vehicleId and onTripOnly before paging. Positions may be estimated or stale. Check status and the last location report. Compare report dates with currentTime and use nextOffset to continue. Records missing coordinates are counted separately. Use agencyId values from onebusaway_list_agencies.',
   annotations: { readOnlyHint: true },
   input: z.object({
     limit: readLimit(
@@ -46,11 +47,20 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
     routeId: z
       .string()
       .optional()
+      .describe('Exact agency-prefixed route ID to match locally. Blank means all routes.'),
+    vehicleId: z
+      .string()
+      .optional()
+      .describe('Exact vehicle ID to match locally (e.g. "1_8253"). Blank means all vehicles.'),
+    onTripOnly: z
+      .boolean()
+      .default(false)
       .describe(
-        'Optional agency-prefixed route ID to filter results to one route. Filtering is client-side — all agency vehicles are fetched first.',
+        'Require a trip ID, even if its reference is missing. A trip ID alone does not establish passenger service. Defaults to false.',
       ),
   }),
   output: z.object({
+    currentTime: snapshotTime,
     timezone: z
       .string()
       .describe('Validated timezone of the requested agency, or UTC when unavailable or invalid.'),
@@ -106,7 +116,7 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
               ),
             nextStop: z.string().nullable().describe('Stop ID of the next stop, or null.'),
           })
-          .describe('A real-time vehicle position entry.'),
+          .describe('A vehicle position entry.'),
       )
       .describe('Matching vehicles on this page.'),
     limitExceeded: z
@@ -134,10 +144,15 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
     },
   ],
 
-  // Agent-facing context: agency/route echo, count, and empty-result guidance.
+  // Agent-facing context: applied filters, count and empty-result guidance.
   enrichment: {
     agencyId: z.string().describe('Agency ID queried.'),
     routeId: z.string().optional().describe('Route ID filter applied client-side, if any.'),
+    vehicleId: z.string().optional().describe('Exact vehicle ID filter, if applied.'),
+    onTripOnly: z
+      .boolean()
+      .optional()
+      .describe('True when only records with trip IDs were selected.'),
     count: z.number().describe('Number of vehicles on this page.'),
     notice: z
       .string()
@@ -150,13 +165,14 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
   async handler(input, ctx) {
     const notices: string[] = [];
     const limit = applyReadLimit('limit', input.limit, readCaps.vehicles, ctx, notices);
-    const result = await getOneBusAwayService().getVehicles(
-      {
-        agencyId: input.agencyId,
-        ...(input.routeId && { routeId: input.routeId }),
-      },
-      ctx,
-    );
+    const filters = {
+      agencyId: input.agencyId,
+      ...(input.routeId?.trim() && { routeId: input.routeId }),
+      ...(input.vehicleId?.trim() && { vehicleId: input.vehicleId }),
+      ...(input.onTripOnly && { onTripOnly: true }),
+    };
+    const { unconfirmedAgency, routeMissing, vehicleMatch, ...result } =
+      await getOneBusAwayService().getVehicles(filters, ctx);
     const { rows, total, nextOffset } = pageById(
       result.vehicles,
       (v) => v.vehicleId,
@@ -170,11 +186,17 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
       limitExceeded: result.limitExceeded,
     });
 
-    ctx.enrich({
-      agencyId: input.agencyId,
-      ...(input.routeId && { routeId: input.routeId }),
-      count: rows.length,
-    });
+    ctx.enrich({ ...filters, count: rows.length });
+    const tripless = result.vehicles.reduce(
+      (count, v) => (v.tripId === null ? count + 1 : count),
+      0,
+    );
+    if (tripless) {
+      notices.push(`Matches without a trip ID: ${tripless} of ${total} before paging.`);
+      if (rows.some((v) => v.tripId === null)) {
+        notices.push('Set onTripOnly=true to show only vehicles with trip IDs.');
+      }
+    }
     if (result.omittedWithoutPosition > 0) {
       notices.push(
         `${result.omittedWithoutPosition} agency records omitted without position coordinates.`,
@@ -185,14 +207,35 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
         'Results truncated upstream. Local paging with nextOffset cannot recover omitted vehicles.',
       );
     }
-    if (input.offset > 0 && rows.length === 0) {
+    if (total > 0 && rows.length === 0) {
       notices.push('The returned vehicle list is exhausted.');
-    } else if (rows.length === 0) {
+    } else if (total === 0) {
       notices.push(
-        input.routeId
-          ? `No active vehicles returned for route ${input.routeId} within vehicle agency ${input.agencyId}.`
-          : `No active vehicles returned with coordinates for agency ${input.agencyId}.`,
+        `No vehicles with coordinates matched within vehicle agency ${filters.agencyId}.`,
       );
+      if (unconfirmedAgency) {
+        notices.push(
+          'OneBusAway returned an empty list without a reference for this agency. An unknown ID can look the same. Check onebusaway_list_agencies.',
+        );
+      }
+      if (routeMissing) {
+        notices.push(
+          `No record in this response resolved to route ${filters.routeId}. Check the prefixed ID in onebusaway_list_routes_for_agency. Vehicle and route agencies can differ.`,
+        );
+      } else if (filters.routeId && !filters.vehicleId && result.omittedWithoutPositionOnRoute) {
+        notices.push(`Only records without coordinates matched route ${filters.routeId}.`);
+      }
+      if (vehicleMatch === 'absent') {
+        notices.push(
+          `Vehicle ${filters.vehicleId} was absent from this response. Check its agency prefix.`,
+        );
+      } else if (vehicleMatch === 'excluded') {
+        notices.push(
+          `Vehicle ${filters.vehicleId} was returned but excluded by the other filters.`,
+        );
+      } else if (vehicleMatch === 'unpositioned') {
+        notices.push(`Vehicle ${filters.vehicleId} matched but was returned without coordinates.`);
+      }
     }
     if (nextOffset !== undefined || (input.offset > 0 && rows.length > 0)) {
       if (nextOffset !== undefined)
@@ -209,7 +252,8 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
   format: (result) => {
     const lines: string[] = [
       `**Timezone:** ${inline(result.timezone)}`,
-      `**Active vehicles:** ${result.vehicles.length} | **Limit exceeded:** ${result.limitExceeded}`,
+      `**Current time:** ${reportTime(result.currentTime, result.timezone, 'datetime')}`,
+      `**Vehicles:** ${result.vehicles.length} | **Limit exceeded:** ${result.limitExceeded}`,
       `**Omitted without position (agency):** ${result.omittedWithoutPosition}`,
     ];
     lines.push(`**Total matches:** ${result.total}`);
@@ -225,9 +269,7 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
     }
     if (result.vehicles.length === 0) {
       lines.push(
-        result.total
-          ? 'No vehicles on this page.'
-          : 'No active vehicles with coordinates returned.',
+        result.total ? 'No vehicles on this page.' : 'No vehicles with coordinates returned.',
       );
       return [{ type: 'text', text: lines.join('\n') }];
     }
@@ -243,14 +285,14 @@ export const getVehicles = tool('onebusaway_get_vehicles', {
       lines.push(`**Status:** ${orNone(v.status)}`);
       lines.push(`**Service date (Unix ms):** ${orNone(v.serviceDateMs)}`);
       lines.push(
-        `**Last location update:** ${reportTime(v.lastLocationUpdateTime, result.timezone)}`,
+        `**Last location update:** ${reportTime(v.lastLocationUpdateTime, result.timezone, 'datetime')}`,
       );
       lines.push(`**Schedule deviation:** ${deviation(v.scheduleDeviation)}`);
       lines.push(
         `**Orientation (0=east, counter-clockwise):** ${orNone(v.orientation, (o) => `${o}°`)}`,
       );
       lines.push(`**Next stop:** ${orNone(v.nextStop)}`);
-      lines.push(`**Last update:** ${reportTime(v.lastUpdateTime, result.timezone)}`);
+      lines.push(`**Last update:** ${reportTime(v.lastUpdateTime, result.timezone, 'datetime')}`);
     }
     return [{ type: 'text', text: lines.join('\n') }];
   },

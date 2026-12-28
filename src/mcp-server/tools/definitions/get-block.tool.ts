@@ -16,7 +16,35 @@ import {
 } from '@/mcp-server/tools/schedule-selection.js';
 import { oneBusAwayIdSchema } from '@/services/onebusaway/identifier.js';
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
+import type { BlockTrip } from '@/services/onebusaway/types.js';
 
+const stopFields = {
+  stopId: z.string().describe('Stop ID.'),
+  stopName: z.string().nullable().describe('Referenced stop name, or null when unavailable.'),
+};
+const arrivalTime = z.number().describe('Arrival in GTFS seconds from midnight.');
+const departureTime = z.number().describe('Departure in GTFS seconds from midnight.');
+const trip = z.object({
+  tripId: z.string().describe('Trip ID for follow-up onebusaway_get_trip calls.'),
+  routeId: z
+    .string()
+    .nullable()
+    .describe('Route ID from this trip’s reference, or null when unavailable.'),
+  routeShortName: z
+    .string()
+    .nullable()
+    .describe('Short name from the trip or its route, or null when unavailable.'),
+  tripHeadsign: z
+    .string()
+    .nullable()
+    .describe('Destination sign from this trip’s reference, or null when unavailable.'),
+  distanceAlongBlock: z
+    .number()
+    .describe('Cumulative distance (meters) from block start to the first stop of this trip.'),
+  accumulatedSlackTime: z
+    .number()
+    .describe('Cumulative slack in seconds at the start of this trip.'),
+});
 const blockConfiguration = z.object({
   activeServiceIds: z
     .array(z.string())
@@ -27,61 +55,69 @@ const blockConfiguration = z.object({
   trips: z
     .array(
       z
-        .object({
-          tripId: z.string().describe('Trip ID for follow-up onebusaway_get_trip calls.'),
-          routeId: z
-            .string()
-            .nullable()
-            .describe('Route ID from this trip’s reference, or null when unavailable.'),
-          routeShortName: z
-            .string()
-            .nullable()
-            .describe('Short name from the trip or its route, or null when unavailable.'),
-          tripHeadsign: z
-            .string()
-            .nullable()
-            .describe('Destination sign from this trip’s reference, or null when unavailable.'),
-          distanceAlongBlock: z
-            .number()
-            .describe(
-              'Cumulative distance (meters) from block start to the first stop of this trip.',
-            ),
-          accumulatedSlackTime: z
-            .number()
-            .describe('Accumulated layover/slack time (seconds) before this trip starts.'),
-          blockStopTimes: z
-            .array(
-              z
-                .object({
-                  stopId: z.string().describe('Stop ID.'),
-                  stopName: z
-                    .string()
-                    .nullable()
-                    .describe('Referenced stop name, or null when unavailable.'),
-                  arrivalTime: z.number().describe('Arrival in GTFS seconds from midnight.'),
-                  departureTime: z.number().describe('Departure in GTFS seconds from midnight.'),
-                  pickupType: z
-                    .number()
-                    .optional()
-                    .describe(
-                      'GTFS pickup type (0=regular, 1=no pickup, 2=phone agency, 3=coordinate with driver).',
-                    ),
-                  dropOffType: z
-                    .number()
-                    .optional()
-                    .describe(
-                      'GTFS drop-off type (0=regular, 1=no dropoff, 2=phone agency, 3=coordinate with driver).',
-                    ),
-                })
-                .describe('A stop time.'),
-            )
-            .describe('Ordered stop times.'),
-        })
+        .union([
+          trip
+            .extend({
+              blockStopTimes: z
+                .array(
+                  z
+                    .object({
+                      ...stopFields,
+                      arrivalTime,
+                      departureTime,
+                      pickupType: z
+                        .number()
+                        .optional()
+                        .describe(
+                          'GTFS pickup type (0=regular, 1=no pickup, 2=phone agency, 3=coordinate with driver).',
+                        ),
+                      dropOffType: z
+                        .number()
+                        .optional()
+                        .describe(
+                          'GTFS drop-off type (0=regular, 1=no dropoff, 2=phone agency, 3=coordinate with driver).',
+                        ),
+                    })
+                    .describe('A stop time.'),
+                )
+                .describe('Ordered stop times.'),
+            })
+            .describe('Trip with complete stop times.'),
+          trip
+            .extend({
+              stopCount: z.number().int().nonnegative().describe('Number of scheduled stops.'),
+              firstStop: z
+                .object({ ...stopFields, departureTime })
+                .nullable()
+                .describe('First stop or null for an empty sequence.'),
+              lastStop: z
+                .object({ ...stopFields, arrivalTime })
+                .nullable()
+                .describe('Last stop or null for an empty sequence.'),
+            })
+            .describe('Trip summary.'),
+        ])
         .describe('A block trip.'),
     )
     .describe('Ordered trips in this configuration.'),
 });
 
+function summarizeTrip({ blockStopTimes, ...metadata }: BlockTrip) {
+  const first = blockStopTimes[0];
+  const last = blockStopTimes.at(-1);
+  return {
+    ...metadata,
+    stopCount: blockStopTimes.length,
+    firstStop: first
+      ? { stopId: first.stopId, stopName: first.stopName, departureTime: first.departureTime }
+      : null,
+    lastStop: last
+      ? { stopId: last.stopId, stopName: last.stopName, arrivalTime: last.arrivalTime }
+      : null,
+  };
+}
+
+/** Select complete trips in every block configuration before projecting endpoints. */
 export const getBlock = tool('onebusaway_get_block', {
   title: 'Get Block Schedule',
   description:
@@ -90,6 +126,12 @@ export const getBlock = tool('onebusaway_get_block', {
   input: z
     .object({
       ...tripSelectorFields,
+      includeStopTimes: z
+        .boolean()
+        .default(true)
+        .describe(
+          'Return full stop times by default. Set false for stop counts and endpoints only. Selectors always check complete trips.',
+        ),
       blockId: oneBusAwayIdSchema.describe(
         'Block ID from a trip record. Obtain a tripId from onebusaway_get_arrivals, then call onebusaway_get_trip to get the blockId.',
       ),
@@ -178,7 +220,15 @@ export const getBlock = tool('onebusaway_get_block', {
     if (block.selection?.returned === 0)
       notices.push('No trips matched the applied selection in any configuration.');
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
-    return block;
+    if (input.includeStopTimes) return block;
+    return {
+      ...block,
+      trips: block.trips.map(summarizeTrip),
+      alternateConfigurations: block.alternateConfigurations.map((configuration) => ({
+        ...configuration,
+        trips: configuration.trips.map(summarizeTrip),
+      })),
+    };
   },
 
   format: (result) => {
@@ -214,8 +264,9 @@ export const getBlock = tool('onebusaway_get_block', {
           `**Trips:** ${configuration.trips.length}`,
         );
       for (const [i, t] of configuration.trips.entries()) {
-        const first = t.blockStopTimes[0];
-        const last = t.blockStopTimes[t.blockStopTimes.length - 1];
+        const hasStopTimes = 'blockStopTimes' in t;
+        const first = hasStopTimes ? t.blockStopTimes[0] : t.firstStop;
+        const last = hasStopTimes ? t.blockStopTimes.at(-1) : t.lastStop;
         const startTime = first ? fmtTimeSec(first.departureTime) : 'N/A';
         const endTime = last ? fmtTimeSec(last.arrivalTime) : 'N/A';
         lines.push('', heading('###', `Trip ${i + 1}: ${t.tripId}`));
@@ -224,9 +275,20 @@ export const getBlock = tool('onebusaway_get_block', {
         );
         lines.push(`**Starts:** ${startTime} | **Ends:** ${endTime}`);
         lines.push(
-          `**Stops:** ${t.blockStopTimes.length} | **Distance (distanceAlongBlock):** ${t.distanceAlongBlock}m from block start`,
+          `**Stops:** ${hasStopTimes ? t.blockStopTimes.length : t.stopCount} | **Distance (distanceAlongBlock):** ${t.distanceAlongBlock}m from block start`,
         );
-        lines.push(`**Accumulated slack (accumulatedSlackTime):** ${t.accumulatedSlackTime}s`);
+        lines.push(
+          `**Cumulative slack at trip start (accumulatedSlackTime):** ${t.accumulatedSlackTime}s`,
+        );
+        if (!hasStopTimes) {
+          if (first && last)
+            lines.push(
+              `- First: ${inline(first.stopId)} (${inline(first.stopName ?? 'unknown')}) [departureTime:${first.departureTime}]`,
+              `- Last: ${inline(last.stopId)} (${inline(last.stopName ?? 'unknown')}) [arrivalTime:${last.arrivalTime}]`,
+            );
+          else lines.push('No endpoints.');
+          continue;
+        }
         for (const bst of t.blockStopTimes) {
           const pickup = bst.pickupType != null ? ` pickup:${bst.pickupType}` : '';
           const dropoff = bst.dropOffType != null ? ` dropoff:${bst.dropOffType}` : '';

@@ -28,7 +28,7 @@ it('keeps ordinary literal names and IDs readable without escapes', async () => 
 it('keeps affected stops on separate lines in the recorded alert', async () => {
   body = arrivalsFixture();
   const result = await runToolContract(getArrivals, { stopId: '1_570' });
-  expect(parseContent(result.content).html).toContain('Affected stops:<br />\nStop #15206');
+  expect(parseContent(result.content).html).toContain('Affected stops:\r<br />\nStop #15206');
 });
 
 it('reads multiline titles, literal markup, lists and web links without changing the payload', async () => {
@@ -51,8 +51,8 @@ it('reads multiline titles, literal markup, lists and web links without changing
   const { text, html } = parseContent(result.content);
   expect(text).toContain(summary);
   expect(text).toContain('A *42*\n- B');
-  expect(text).toContain('Bay <B> & passengers *only*\n\nUse [platform](east)');
-  expect(html).toContain('Bay &lt;B&gt; &amp; passengers *only*<br />\n<br />');
+  expect(text).toContain(description);
+  expect(html).toContain('Bay &lt;B&gt; &amp; passengers *only*\r<br />\n<br />');
   expect(html).toContain('href="https://example.org/a_(b)?x=1&amp;y=2"');
   expect(html).not.toContain('href="east"');
 });

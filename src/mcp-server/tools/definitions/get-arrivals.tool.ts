@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline as inline } from '@cyanheads/mcp-ts-core/utils';
 import {
+  alertCoverage,
   applyArrivalWindow,
   arrivalSchema,
   arrivalsInput,
@@ -21,7 +22,7 @@ import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.j
 export const getArrivals = tool('onebusaway_get_arrivals', {
   title: 'Get Real-Time Arrivals',
   description:
-    'Real-time arrivals and departures at a stop. Check status for cancellation and departureEnabled for trip endings. Compare predicted and scheduled times at this stop separately from the current vehicle deviation. Vehicle positions can be estimates. Use tripId and serviceDateMs when available for onebusaway_get_trip. Includes active service alerts. Stop IDs use agency-prefixed format: {agencyId}_{localId} (e.g. "1_75403").',
+    'Real-time arrivals and departures at a stop. Check status for cancellation and departureEnabled for trip endings. Compare predicted and scheduled times at this stop separately from the current vehicle deviation. Vehicle positions can be estimates. Use tripId and serviceDateMs when available for onebusaway_get_trip. Alerts cover only the stop and returned arrivals. Other disruptions can be missing. Stop IDs use agency-prefixed format: {agencyId}_{localId} (e.g. "1_75403").',
   annotations: { readOnlyHint: true },
   input: arrivalsInput,
   output: z.object({
@@ -54,9 +55,7 @@ export const getArrivals = tool('onebusaway_get_arrivals', {
           })
           .describe('A single active service alert.'),
       )
-      .describe(
-        'Resolved service alerts on the stop or its arrivals, each listed once. See notice for unresolved IDs.',
-      ),
+      .describe(alertCoverage),
   }),
   errors: [
     {

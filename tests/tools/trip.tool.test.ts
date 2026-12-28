@@ -31,6 +31,7 @@ const SCHED_ARR_2 = 8 * 3600 + 2 * 60; // 08:02
 const SCHED_DEP_2 = 8 * 3600 + 3 * 60; // 08:03
 
 const TRIP_RESULT = {
+  currentTime: NOW_MS,
   timezone: 'America/Los_Angeles',
   tripId: 'trip_abc',
   routeId: '1_100259',
@@ -75,6 +76,16 @@ const TRIP_RESULT = {
 };
 
 describe('getTrip', () => {
+  it('advertises paired trip and service date recovery alongside completed trips', () => {
+    const failure = getTrip.errors?.find((entry) => entry.reason === 'trip_not_found');
+    expect(getTrip.input.shape.serviceDateMs.description).toContain(
+      'check the returned serviceDateMs',
+    );
+    expect(failure?.recovery).toMatch(
+      /tripId.*serviceDateMs.*same arrival or vehicle.*check the returned serviceDateMs.*onebusaway_get_schedule_for_route.*includeStopTimes/,
+    );
+  });
+
   it('shows a missing update without manufacturing a clock time', () => {
     const trip = { ...TRIP_RESULT, status: { ...TRIP_RESULT.status, lastUpdateTime: null } };
     expect(contentText(getTrip.format!(trip))).toContain('**Last update:** none');
@@ -105,7 +116,17 @@ describe('getTrip', () => {
       status: { activeTripId: 'trip_other', blockTripSequence: 2 },
       notice: 'Vehicle status describes active trip trip_other. The requested trip is trip_abc.',
     });
-    const text = contentText(result.content);
+    // ICU joins date and time with " at " or ", " depending on the runtime.
+    const text = contentText(result.content).replaceAll('2025 at ', '2025, ');
+    expect(text).toContain(
+      '**Current time:** May 23, 2025, 04:33 America/Los_Angeles (1748000000000)',
+    );
+    expect(text).toContain(
+      '**Last update:** May 23, 2025, 04:33 America/Los_Angeles (1747999990000)',
+    );
+    expect(text).toContain(
+      '**Last location update:** May 23, 2025, 04:33 America/Los_Angeles (1747999985000)',
+    );
     expect(text).toContain('## Stop Sequence for trip_abc');
     expect(text).toContain('Vehicle status describes active trip trip_other.');
     expect(text).not.toContain('not started');

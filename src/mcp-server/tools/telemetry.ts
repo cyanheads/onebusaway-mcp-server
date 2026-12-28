@@ -44,9 +44,19 @@ export const tripServiceDate = z
     'Service-day midnight in Unix milliseconds, or null if unknown. Pass with tripId to onebusaway_get_trip when available.',
   );
 
-/** Preserve exact timestamps alongside the agency clock. */
-export function reportTime(ms: number | null, timezone: string): string {
-  return ms == null ? EMPTY : `${formatEpoch(ms, timezone)} (${ms})`;
+/** Compare vehicle reports against the provider clock, even across local dates. */
+export const snapshotTime = z
+  .number()
+  .nullable()
+  .describe('OneBusAway response time in Unix milliseconds, or null if unavailable.');
+
+/** Keep arrival clocks compact. Older vehicle reports need the local date as well. */
+export function reportTime(
+  ms: number | null,
+  timezone: string,
+  kind: 'time' | 'datetime' = 'time',
+): string {
+  return ms == null ? EMPTY : `${formatEpoch(ms, timezone, kind)} (${ms})`;
 }
 
 /** Preserve exact seconds alongside rounded minutes. */

@@ -254,9 +254,10 @@ describe('getVehicles error contracts', () => {
 // ---- searchRoutes error contracts ----
 
 it.each([searchRoutes, searchStops])(
-  '$name declares prefix validation and rate-limit recovery',
+  '$name declares query and prefix validation and rate-limit recovery',
   (tool) => {
     expect(tool.errors?.map((error) => error.reason).sort()).toEqual([
+      'blank_query',
       'invalid_search_prefix',
       'rate_limited',
     ]);
@@ -284,6 +285,17 @@ describe('getScheduleForStop error contracts', () => {
 // ---- getScheduleForRoute error contracts ----
 
 describe('getScheduleForRoute error contracts', () => {
+  it('declares timetable coverage as a date error with a nearer date recovery', () => {
+    expect(getScheduleForRoute.errors).toContainEqual(
+      expect.objectContaining({
+        reason: 'service_date_out_of_range',
+        code: JsonRpcErrorCode.ValidationError,
+        recovery: expect.stringContaining('nearer today'),
+        retryable: false,
+      }),
+    );
+  });
+
   it('data.reason is "route_not_found" on NotFound', async () => {
     const ctx = createToolContext(getScheduleForRoute);
     mockService.getScheduleForRoute.mockRejectedValue(

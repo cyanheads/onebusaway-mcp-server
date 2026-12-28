@@ -238,6 +238,7 @@ export interface TripStatus {
 
 export interface TripResult {
   blockId: string | null;
+  currentTime: number | null;
   routeId: string | null;
   routeShortName: string;
   schedule: TripScheduleStop[] | null;
@@ -316,9 +317,11 @@ export interface RouteScheduleTrip {
 }
 
 export interface RouteScheduleResult {
+  /** Alternatives when a requested direction is absent from a nonempty timetable. */
+  availableDirectionIds?: string[];
   routeId: string;
   routeShortName: string;
-  selection?: TripSelection;
+  selection?: TripSelection & { directionId?: string };
   serviceDateMs: number;
   timezone: string;
   trips: RouteScheduleTrip[];

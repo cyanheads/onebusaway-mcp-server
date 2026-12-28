@@ -48,7 +48,7 @@ export function expectContentParity(content: readonly ContentBlock[], structured
   const { text } = parseContent(content);
   for (const { path, value } of materialLeaves(structured)) {
     expect(
-      text.includes(String(value).replaceAll('\r\n', '\n').replaceAll('\r', '\n')),
+      text.includes(String(value)),
       `structuredContent ${path} = ${JSON.stringify(value)} has no representation in content[]:\n\n${text}`,
     ).toBe(true);
   }

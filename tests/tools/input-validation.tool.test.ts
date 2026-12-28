@@ -25,6 +25,7 @@ import { listRoutesForAgency } from '@/mcp-server/tools/definitions/list-routes-
 import { searchRoutes } from '@/mcp-server/tools/definitions/search-routes.tool.js';
 import { searchStops } from '@/mcp-server/tools/definitions/search-stops.tool.js';
 import { enforceReadLimits } from '@/mcp-server/tools/read-limits.js';
+import { contentText } from './format-parity.helper.js';
 
 /** Service stub — a schema rejection must never reach it. */
 vi.mock('@/services/onebusaway/onebusaway-service.js', () => ({
@@ -34,6 +35,9 @@ vi.mock('@/services/onebusaway/onebusaway-service.js', () => ({
 import { getOneBusAwayService } from '@/services/onebusaway/onebusaway-service.js';
 
 const mockService = {
+  findRoutes: vi.fn(),
+  findStops: vi.fn(),
+  searchStops: vi.fn(),
   getArrivals: vi.fn(),
   getStopContext: vi.fn(),
   getTrip: vi.fn(),
@@ -113,6 +117,68 @@ describe('SDK v2 strict root tool inputs', () => {
       });
     },
   );
+});
+
+describe.each([
+  {
+    find: findStops,
+    search: searchStops,
+    findCall: mockService.findStops,
+    searchCall: mockService.searchStops,
+    field: 'stops',
+    hint: 'stop name',
+  },
+  {
+    find: findRoutes,
+    search: searchRoutes,
+    findCall: mockService.findRoutes,
+    searchCall: mockService.searchRoutes,
+    field: 'routes',
+    hint: 'route name or number',
+  },
+])('$field query handling', ({ find, search, findCall, searchCall, field, hint }) => {
+  const location = { lat: 47.6, lon: -122.3 };
+  const empty = { [field]: [], limitExceeded: false };
+
+  const blanks = [' ', '\t', '\r\n \t\u00a0'];
+  it.each(blanks)('rejects %j for name searches before dispatch', async (query) => {
+    const named = await runToolContract(search, { query });
+    expect(getOneBusAwayService).not.toHaveBeenCalled();
+    expect(named.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'blank_query', recovery: { hint: expect.stringContaining(hint) } },
+      },
+    });
+    expect(contentText(named.content)).toContain(hint);
+  });
+
+  it.each(blanks)('omits optional %j from location filters', async (query) => {
+    findCall.mockResolvedValueOnce(empty);
+    const nearby = await runToolContract(find, { ...location, query });
+    expect(findCall).toHaveBeenCalledTimes(1);
+    expect(findCall.mock.calls[0]?.[0]).not.toHaveProperty('query');
+    expect(nearby.structuredContent).not.toHaveProperty('query');
+    expect(nearby.structuredContent).toMatchObject({
+      notice: expect.stringContaining(`No ${field} found`),
+    });
+    expect(contentText(nearby.content)).not.toMatch(/code|different query/);
+  });
+
+  it('preserves padded nonblank queries on both endpoints', async () => {
+    const query = ' 44 ';
+    findCall.mockResolvedValueOnce(empty);
+    searchCall.mockResolvedValueOnce(empty);
+    const nearby = await runToolContract(find, { ...location, query });
+    const named = await runToolContract(search, { query });
+    for (const call of [findCall, searchCall]) {
+      expect(call).toHaveBeenCalledWith(expect.objectContaining({ query }), expect.anything());
+    }
+    for (const result of [nearby, named]) {
+      expect(result.structuredContent).toMatchObject({ query });
+      expect(contentText(result.content)).toContain(query);
+    }
+  });
 });
 
 // ---- findStops ----
@@ -504,12 +570,15 @@ it.each([
   { definition: searchRoutes, args: { query: '44' } },
   { definition: listRoutesForAgency, args: { agencyId: '1' } },
   { definition: getVehicles, args: { agencyId: '1' } },
+  { definition: getScheduleForRoute, args: { routeId: '1_100259' } },
 ])('$definition.name accepts whole nonnegative offsets only', async ({ definition, args }) => {
-  expect(wireProperty(definition.input, 'offset')).toMatchObject({
+  const offsetSchema = wireProperty(definition.input, 'offset');
+  expect(offsetSchema).toMatchObject({
     type: 'integer',
     minimum: 0,
-    default: 0,
   });
+  if (definition === getScheduleForRoute) expect(offsetSchema).not.toHaveProperty('default');
+  else expect(offsetSchema).toHaveProperty('default', 0);
   for (const offset of [-1, 0.5]) {
     await expectSchemaRejection(definition, { ...args, offset });
   }
@@ -644,6 +713,14 @@ describe('getTrip input validation', () => {
 // ---- getVehicles ----
 
 describe('getVehicles input validation', () => {
+  it('advertises an opt-in trip selector and validates the exact ID locally', async () => {
+    expect(wireProperty(getVehicles.input, 'onTripOnly')).toMatchObject({
+      type: 'boolean',
+      default: false,
+    });
+    await expectSchemaRejection(getVehicles, { agencyId: '1', onTripOnly: 'sometimes' });
+    await expectSchemaRejection(getVehicles, { agencyId: '1', vehicleId: {} });
+  });
   it('rejects empty agencyId', () => {
     expect(() => getVehicles.input.parse({ agencyId: '' })).toThrow();
   });
@@ -722,6 +799,17 @@ describe('getScheduleForStop input validation', () => {
 // ---- getScheduleForRoute ----
 
 describe('getScheduleForRoute input validation', () => {
+  it('leaves the trip limit optional and uncapped', async () => {
+    const limitSchema = wireProperty(getScheduleForRoute.input, 'limit');
+    expect(limitSchema).toMatchObject({ type: 'integer' });
+    expect(limitSchema).not.toHaveProperty('default');
+    expect(getScheduleForRoute.input.safeParse({ routeId: '1_100259', limit: 5000 }).success).toBe(
+      true,
+    );
+    for (const limit of [0, -1, 1.5]) {
+      await expectSchemaRejection(getScheduleForRoute, { routeId: '1_100259', limit });
+    }
+  });
   it('defaults to summaries and rejects ambiguous stop time requests', async () => {
     expect(wireProperty(getScheduleForRoute.input, 'includeStopTimes')).toMatchObject({
       type: 'boolean',
@@ -801,6 +889,14 @@ describe.each([
     expect(await forwarded({ date: '' })).not.toHaveProperty('date');
   });
 
+  it.each([' 2026-05-23', '2026-05-23\t'])(
+    'repairs padding around a valid date before forwarding %j',
+    async (date) => {
+      expect(tc.definition.input.safeParse({ ...tc.idArgs, date }).success).toBe(false);
+      expect(await forwarded({ date })).toMatchObject({ date: '2026-05-23' });
+    },
+  );
+
   it.each([
     '2026-99-99', // impossible month/day — upstream rolled it over to 2034-06-07
     '2026-02-30', // impossible day
@@ -812,7 +908,8 @@ describe.each([
     '1790319600000', // epoch milliseconds — upstream read all-digit values as a timestamp
     '20260924', // compact — upstream read it as epoch ms (1970-01-01)
     '09/24/2026',
-    ' 2026-05-23',
+    ' 2026-02-30 ',
+    ' 2026-5-23',
   ])('rejects %j at the schema, before any service call', async (date) => {
     await expectSchemaRejection(tc.definition, { ...tc.idArgs, date });
   });

@@ -289,6 +289,47 @@ it('filters before paging, leaving provider overflow independent of local contin
   expect(requests).toHaveLength(3);
 });
 
+it.each([
+  [' 535 ', '535', true],
+  ['bellevue-seattle', 'Redmond - Bellevue - Seattle', true],
+  [' Bellevue –  Seattle ', 'Redmond - Bellevue - Seattle', true],
+  ['Sea–Tac', 'Bellevue - Sea-Tac - W. Seattle', true],
+  ['seatac', 'Bellevue - Sea-Tac - W. Seattle', false],
+  ['E  LINE\t/ Gare-d’été', "E Line/Gare - d'Ete", true],
+  ['“a”', 'Route "Á"', true],
+  ['53', '535', true],
+  ['\u0301', 'Seattle', false],
+  ['\u0301', 'Cafe\u0301', true],
+] as const)('keeps literal matches and compares variants of %s', async (query, name, match) => {
+  data.list = [{ ...route, longName: name }];
+  const result = await runToolContract(listRoutesForAgency, { agencyId: '1', query });
+  expect(result.structuredContent).toMatchObject({
+    total: match ? 1 : 0,
+    routes: match ? [{ longName: name }] : [],
+  });
+});
+
+it('combines literal and folded matches before sorting and paging', async () => {
+  data.list = [
+    { ...route, id: '1_z', description: 'A – B' },
+    { ...route, id: '1_b', longName: 'A-B' },
+    { ...route, id: '1_a', shortName: 'á - B' },
+  ];
+  const r = await runToolContract(listRoutesForAgency, {
+    agencyId: '1',
+    query: 'a-b',
+    limit: 1,
+    offset: 1,
+  });
+  expect(r.structuredContent).toMatchObject({
+    count: 1,
+    total: 3,
+    nextOffset: 2,
+    routes: [{ id: '1_b', longName: 'A-B' }],
+  });
+  expect(JSON.stringify(r.content)).toContain('A-B');
+});
+
 it('distinguishes empty, missing and blank route queries', async () => {
   data.list = [route];
   const read = (query: string) =>

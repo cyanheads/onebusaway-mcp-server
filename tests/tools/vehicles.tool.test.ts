@@ -43,8 +43,62 @@ const VEHICLE_FIXTURE = {
 };
 
 describe('getVehicles', () => {
+  it.each([
+    [{ routeId: '\r\n \t' }, {}],
+    [{ vehicleId: '\t', routeId: ' r ' }, { routeId: ' r ' }],
+    [
+      { vehicleId: ' 1_8253 ', routeId: ' ', onTripOnly: true },
+      { vehicleId: ' 1_8253 ', onTripOnly: true },
+    ],
+  ] as const)(
+    'omits only blank selectors from requests and echoes for %j',
+    async (filters, expected) => {
+      mockService.getVehicles.mockResolvedValue({
+        currentTime: NOW_MS,
+        timezone: 'UTC',
+        omittedWithoutPosition: 0,
+        limitExceeded: false,
+        vehicles: [],
+      });
+      const result = await runToolContract(getVehicles, { agencyId: '1', ...filters });
+      expect(mockService.getVehicles).toHaveBeenCalledWith(
+        { agencyId: '1', ...expected },
+        expect.anything(),
+      );
+      expect(result.structuredContent).toMatchObject({ agencyId: '1', ...expected });
+      for (const field of ['vehicleId', 'routeId']) {
+        if (!Object.hasOwn(expected, field))
+          expect(result.structuredContent).not.toHaveProperty(field);
+      }
+    },
+  );
+
+  it('counts tripless matches across pages and suggests onTripOnly where relevant', async () => {
+    mockService.getVehicles.mockResolvedValue({
+      currentTime: NOW_MS,
+      timezone: 'UTC',
+      omittedWithoutPosition: 0,
+      limitExceeded: false,
+      vehicles: [
+        VEHICLE_FIXTURE,
+        ...['c', 'd'].map((vehicleId) => ({ ...VEHICLE_FIXTURE, vehicleId, tripId: null })),
+      ],
+    });
+    for (const offset of [0, 1, 2, 3]) {
+      const page = await runToolContract(getVehicles, { agencyId: '1', offset, limit: 1 });
+      expect(page.structuredContent).toMatchObject({
+        total: 3,
+        notice: expect.stringContaining('2 of 3'),
+      });
+      const text = contentText(page.content);
+      expect(text).toContain('2 of 3');
+      expect(text.includes('onTripOnly')).toBe(offset === 1 || offset === 2);
+      expect(text).not.toMatch(/active vehicles/i);
+    }
+  });
   it('pages in vehicle ID order without erasing upstream cuts or agency omissions', async () => {
     mockService.getVehicles.mockResolvedValue({
+      currentTime: NOW_MS,
       timezone: 'UTC',
       omittedWithoutPosition: 3,
       omittedWithoutPositionOnRoute: 2,
@@ -78,6 +132,7 @@ describe('getVehicles', () => {
 
   it('keeps final, exhausted and clamped pages distinct', async () => {
     mockService.getVehicles.mockResolvedValue({
+      currentTime: NOW_MS,
       timezone: 'UTC',
       omittedWithoutPosition: 0,
       limitExceeded: false,
@@ -99,6 +154,7 @@ describe('getVehicles', () => {
 
   it('defaults to the first hundred matches', async () => {
     mockService.getVehicles.mockResolvedValue({
+      currentTime: NOW_MS,
       timezone: 'UTC',
       omittedWithoutPosition: 0,
       limitExceeded: false,
@@ -127,6 +183,7 @@ describe('getVehicles', () => {
 
   it('scopes empty route guidance to the requested vehicle agency', async () => {
     mockService.getVehicles.mockResolvedValue({
+      currentTime: NOW_MS,
       timezone: 'UTC',
       vehicles: [],
       limitExceeded: false,
@@ -139,7 +196,7 @@ describe('getVehicles', () => {
     );
     expect(result.structuredContent).toMatchObject({
       vehicles: [],
-      notice: 'No active vehicles returned for route 40_100479 within vehicle agency 1.',
+      notice: 'No vehicles with coordinates matched within vehicle agency 1.',
     });
     expect(contentText(result.content)).toContain('within vehicle agency 1');
     expect(contentText(result.content)).not.toMatch(/route may not be currently running/);
@@ -147,6 +204,7 @@ describe('getVehicles', () => {
   it('renders east-based orientation without converting its value', () => {
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         total: 1,
         omittedWithoutPosition: 0,
@@ -165,13 +223,15 @@ describe('getVehicles', () => {
       omittedWithoutPositionOnRoute: 2,
     });
     const result = await getVehicles.handler(
-      getVehicles.input.parse({ agencyId: '1', routeId: 'route' }),
+      getVehicles.input.parse({ agencyId: '1', routeId: '40_100479' }),
       ctx,
     );
     expect(result).toMatchObject({ omittedWithoutPosition: 4, omittedWithoutPositionOnRoute: 2 });
-    expect(getEnrichment(ctx).notice).toMatch(/without position.*truncated.*No active/s);
+    expect(getEnrichment(ctx).notice).toMatch(
+      /without position.*truncated.*No vehicles with coordinates.*without coordinates matched route 40_100479/s,
+    );
   });
-  it('returns active vehicles with limitExceeded flag', async () => {
+  it('returns positioned vehicles with limitExceeded flag', async () => {
     const ctx = createToolContext(getVehicles);
     mockService.getVehicles.mockResolvedValue({
       vehicles: [VEHICLE_FIXTURE],
@@ -225,7 +285,7 @@ describe('getVehicles', () => {
     await getVehicles.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
     expect(enrichment.count).toBe(0);
-    expect(enrichment.notice).toMatch(/no active vehicles/i);
+    expect(enrichment.notice).toMatch(/no vehicles with coordinates/i);
   });
 
   it('enriches with truncation notice when limitExceeded', async () => {
@@ -283,6 +343,7 @@ describe('getVehicles', () => {
 
   it('formats vehicles with ID, route, and exact position', () => {
     const output = {
+      currentTime: NOW_MS,
       timezone: 'UTC',
       total: 1,
       omittedWithoutPosition: 0,
@@ -299,7 +360,8 @@ describe('getVehicles', () => {
     expect(text).toContain('47.6591234');
     expect(text).toContain('-122.3151234');
     // last update shown with human-readable time AND raw ms for format parity
-    expect(text).toMatch(/last update/i);
+    expect(text).toContain('**Vehicles:** 1');
+    expect(text).toContain('**Last update:** May 23, 2025');
     expect(text).toContain(NOW_MS.toString());
     expectContentParity(blocks, output);
   });
@@ -307,6 +369,7 @@ describe('getVehicles', () => {
   it('formats late deviation', () => {
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         total: 1,
         omittedWithoutPosition: 0,
@@ -323,6 +386,7 @@ describe('getVehicles', () => {
     const onTime = { ...VEHICLE_FIXTURE, scheduleDeviation: 0 };
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         total: 1,
         omittedWithoutPosition: 0,
@@ -336,6 +400,7 @@ describe('getVehicles', () => {
   it('formats empty vehicle list', () => {
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         total: 0,
         omittedWithoutPosition: 0,
@@ -345,12 +410,13 @@ describe('getVehicles', () => {
         text: string;
       }
     ).text;
-    expect(text).toMatch(/no active vehicles/i);
+    expect(text).toMatch(/no vehicles with coordinates/i);
   });
 
   it('shows truncation notice in format when limitExceeded', () => {
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         total: 1,
         omittedWithoutPosition: 0,
@@ -376,6 +442,7 @@ describe('getVehicles', () => {
     };
     const text = (
       getVehicles.format!({
+        currentTime: NOW_MS,
         timezone: 'UTC',
         total: 1,
         omittedWithoutPosition: 0,

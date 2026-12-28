@@ -8,7 +8,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAlert } from '@/mcp-server/tools/definitions/get-alert.tool.js';
 import { getBlock } from '@/mcp-server/tools/definitions/get-block.tool.js';
-import { expectContentParity } from './format-parity.helper.js';
+import { contentText, expectContentParity } from './format-parity.helper.js';
 import { createToolContext } from './tool-context.helper.js';
 
 vi.mock('@/services/onebusaway/onebusaway-service.js', () => ({
@@ -188,6 +188,56 @@ describe('getAlert', () => {
 // ---- getBlock ----
 
 describe('getBlock', () => {
+  it('keeps full sequences by default and on explicit request', async () => {
+    mockService.getBlock.mockResolvedValue(BLOCK_FIXTURE);
+    for (const args of [{}, { includeStopTimes: true }]) {
+      const result = await runToolContract(getBlock, { blockId: BLOCK_FIXTURE.blockId, ...args });
+      expect(result.structuredContent).toEqual(BLOCK_FIXTURE);
+      expectContentParity(result.content, BLOCK_FIXTURE);
+    }
+  });
+
+  it('summarizes every configuration including sparse sequences and unnamed stops', async () => {
+    mockService.getBlock.mockResolvedValue({
+      ...BLOCK_FIXTURE,
+      alternateConfigurations: [
+        { activeServiceIds: ['empty'], inactiveServiceIds: [], trips: [] },
+        BLOCK_SPARSE,
+      ],
+    });
+    const result = await runToolContract(getBlock, {
+      blockId: BLOCK_FIXTURE.blockId,
+      includeStopTimes: false,
+    });
+    expect(result.structuredContent).toMatchObject({
+      trips: [
+        {
+          tripId: '1_trip_A',
+          routeShortName: '44',
+          stopCount: 2,
+          firstStop: { stopId: '1_75400', stopName: 'Campus', departureTime: 32400 },
+          lastStop: { stopId: '1_75403', stopName: 'University Way', arrivalTime: 32700 },
+        },
+        {
+          tripId: '1_trip_B',
+          stopCount: 1,
+          firstStop: { stopName: null, departureTime: 36060 },
+          lastStop: { stopName: null, arrivalTime: 36000 },
+        },
+      ],
+      alternateConfigurations: [
+        { activeServiceIds: ['empty'], trips: [] },
+        {
+          inactiveServiceIds: ['1_svc_weekend'],
+          trips: [{ stopCount: 0, firstStop: null, lastStop: null }],
+        },
+      ],
+    });
+    expect(JSON.stringify(result.structuredContent)).not.toContain('blockStopTimes');
+    expect(contentText(result.content)).toContain('No endpoints');
+    expectContentParity(result.content, result.structuredContent);
+  });
+
   it('wires selectors and renders aggregate and per-slot counts with an empty first slot', async () => {
     const selection = {
       tripId: '1_trip_A',
@@ -227,11 +277,14 @@ describe('getBlock', () => {
   });
 
   it.each([
+    { includeStopTimes: 'yes' },
+    { directionId: '1' },
+    { limit: 1 },
     { tripId: 't', departureFromSec: 0 },
     { departureFromSec: 2, departureBeforeSec: 2 },
     { departureBeforeSec: -1 },
   ])('rejects invalid block selector %j before I/O', async (selectors) => {
-    const result = await runToolContract(getBlock, { blockId: 'b', ...selectors });
+    const result = await runToolContract(getBlock, { blockId: 'b', ...selectors } as never);
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({ error: { code: -32602 } });
     expect(result.content.length).toBeGreaterThan(0);
@@ -245,7 +298,10 @@ describe('getBlock', () => {
     expect(result.blockId).toBe('1_block_101');
     expect(result.trips).toHaveLength(2);
     expect(result.trips[0]!.tripId).toBe('1_trip_A');
-    expect(result.trips[0]!.blockStopTimes).toHaveLength(2);
+    expect(result.trips[0]).toHaveProperty(
+      'blockStopTimes',
+      BLOCK_FIXTURE.trips[0]!.blockStopTimes,
+    );
     expect(result.activeServiceIds).toContain('1_svc_weekday');
   });
 

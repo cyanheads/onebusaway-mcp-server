@@ -34,6 +34,7 @@ vi.mock('onebusaway-sdk', async (importOriginal) => {
 const pathCalls = [
   ['stop', (service, id, ctx) => service.getStop(id, ctx)],
   ['route', (service, id, ctx) => service.getRoute(id, ctx)],
+  ['stops-for-route', (service, id, ctx) => service.getRouteStops(id, ctx)],
   ['trip-details', (service, id, ctx) => service.getTrip({ tripId: id }, ctx)],
   ['block', (service, id, ctx) => service.getBlock(id, ctx)],
   ['situation', (service, id, ctx) => service.getAlert(id, ctx)],

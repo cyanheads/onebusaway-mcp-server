@@ -14,6 +14,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { routeResource } from '@/mcp-server/resources/definitions/route.resource.js';
 import { stopResource } from '@/mcp-server/resources/definitions/stop.resource.js';
 import { getArrivals } from '@/mcp-server/tools/definitions/get-arrivals.tool.js';
+import { getScheduleForRoute } from '@/mcp-server/tools/definitions/get-schedule-for-route.tool.js';
+import { getScheduleForStop } from '@/mcp-server/tools/definitions/get-schedule-for-stop.tool.js';
+import { getTrip } from '@/mcp-server/tools/definitions/get-trip.tool.js';
 import { invalidUpstreamRequest } from '@/services/onebusaway/invalid-upstream-request.js';
 import {
   disposeOneBusAwayService,
@@ -33,10 +36,16 @@ const RESPONSES: Record<number, unknown> = {
 /** Every request path carries the status to answer with as its last segment, e.g. `/…/400.json`. */
 let upstream: Server;
 let baseUrl: string;
+let envelope: unknown;
 
 beforeAll(async () => {
   upstream = createServer((req, res) => {
     const url = new URL(req.url ?? '', 'http://localhost');
+    if (envelope !== undefined) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(envelope));
+      return;
+    }
     if (url.pathname.startsWith('/api/where/search/')) {
       res.writeHead(Number(url.searchParams.get('input')), { 'content-type': 'application/json' });
       res.end(JSON.stringify(RESPONSES[404]));
@@ -70,6 +79,7 @@ afterAll(async () => {
 });
 
 afterEach(() => {
+  envelope = undefined;
   disposeOneBusAwayService();
 });
 
@@ -94,6 +104,129 @@ async function caught(promise: Promise<unknown>): Promise<McpError> {
   );
   expect(err).toBeInstanceOf(McpError);
   return err as McpError;
+}
+
+describe('timetable envelopes', () => {
+  it('keeps NoServiceThatDay with a timetable as an empty success', async () => {
+    initOneBusAwayService(config());
+    envelope = {
+      code: 510,
+      text: 'NoServiceThatDay',
+      data: { entry: { routeId: 'r', scheduleDate: 0, stopTripGroupings: [] } },
+    };
+    const result = await runToolContract(getScheduleForRoute, { routeId: 'r' });
+    expect(result.structuredContent).toMatchObject({ trips: [], tripCount: 0 });
+    expect(contentText(result.content)).toMatch(/No trips/);
+  });
+
+  it.each([undefined, 'Asia/Tokyo'])('retains stop-agency precedence (%s)', async (timezone) => {
+    initOneBusAwayService(config());
+    envelope = stopEnvelope([{ id: '29', timezone }]);
+    const result = await runToolContract(getScheduleForStop, { stopId: '29_2118' });
+    expect(result.structuredContent).toMatchObject({ timezone: timezone ?? 'UTC' });
+  });
+
+  it('uses the scheduled route agency only when the stop agency is absent', async () => {
+    initOneBusAwayService(config());
+    envelope = stopEnvelope([]);
+    const result = await runToolContract(getScheduleForStop, { stopId: '29_2118' });
+    expect(result.structuredContent).toMatchObject({ timezone: 'America/Los_Angeles' });
+    expect(contentText(result.content)).toContain('06:39 America/Los_Angeles (1798468740000)');
+    expect(contentText(result.content)).toContain('Dec 28, 2026 America/Los_Angeles');
+  });
+
+  it('distinguishes range failure from other code 510 envelopes', async () => {
+    initOneBusAwayService(config());
+    envelope = { code: 510, text: 'ServiceDateOutOfRange' };
+    const result = await runToolContract(getScheduleForRoute, { routeId: 'r', date: '2027-04-07' });
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: {
+          reason: 'service_date_out_of_range',
+          recovery: { hint: expect.stringContaining('today') },
+        },
+      },
+    });
+    expect(contentText(result.content)).toMatch(/coverage.*today/is);
+  });
+
+  it.each([404, 200])('names both inputs on a dated trip miss over HTTP %i', async (status) => {
+    initOneBusAwayService(config());
+    if (status === 200) envelope = RESPONSES[404];
+    const result = await runToolContract(getTrip, { tripId: '404', serviceDateMs: 1798353000 });
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.NotFound,
+        data: {
+          id: '404',
+          reason: 'trip_not_found',
+          serviceDateMs: 1798353000,
+          recovery: {
+            hint: expect.stringMatching(
+              /same arrival or vehicle.*check the returned serviceDateMs.*onebusaway_get_schedule_for_route/s,
+            ),
+          },
+        },
+      },
+    });
+    const text = contentText(result.content);
+    for (const part of [
+      'tripId',
+      '404',
+      'serviceDateMs',
+      '1798353000',
+      'same arrival or vehicle',
+      'check the returned serviceDateMs',
+      'includeStopTimes',
+    ])
+      expect(text).toContain(part);
+  });
+
+  it.each([{ code: 510, text: 'NoServiceThatDay' }, { code: 510, text: 'unknown' }, { code: 599 }])(
+    'reports unrecognized or incomplete failure %j as upstream failure',
+    async (body) => {
+      initOneBusAwayService(config());
+      envelope = body;
+      for (const result of [
+        await runToolContract(getScheduleForRoute, { routeId: 'r' }),
+        await runToolContract(getScheduleForStop, { stopId: 's' }),
+        await runToolContract(getTrip, { tripId: 't', serviceDateMs: 0 }),
+      ]) {
+        expect(result.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.ServiceUnavailable },
+        });
+        expect(contentText(result.content)).not.toContain('_not_found');
+      }
+    },
+  );
+});
+
+function stopEnvelope(agencies: { id: string; timezone?: string | undefined }[]) {
+  return {
+    code: 200,
+    data: {
+      entry: {
+        date: 1798528200000,
+        stopRouteSchedules: [
+          {
+            routeId: '40_535',
+            stopRouteDirectionSchedules: [
+              {
+                tripHeadsign: 'Lynnwood',
+                scheduleStopTimes: [{ departureTime: 1798468740000, tripId: 't' }],
+              },
+            ],
+          },
+        ],
+      },
+      references: {
+        routes: [{ id: '40_535', agencyId: '40' }],
+        agencies: [...agencies, { id: '40', timezone: 'America/Los_Angeles' }],
+        stops: [],
+      },
+    },
+  };
 }
 
 describe('classification of upstream failures (current behavior)', () => {

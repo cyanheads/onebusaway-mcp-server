@@ -3,6 +3,7 @@
  * @module tests/tools/telemetry.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getArrivals } from '@/mcp-server/tools/definitions/get-arrivals.tool.js';
@@ -77,6 +78,7 @@ it('preserves a predicted arrival at the first stop even when the active trip di
     arrivals: [{ tripId: '1_a', predictedArrivalTime: 85000, vehiclePosition: { lat: 0, lon: 1 } }],
   });
   expect(contentText(result.content)).toContain('(85000)');
+  expect(contentText(result.content)).toContain('**Current time:** 00:01 UTC (80000)');
   expect(upstream).toHaveBeenCalledTimes(1);
 });
 
@@ -279,6 +281,7 @@ it('attributes cancellation and the last location to the active trip only', asyn
     serviceDateMs: 0,
   });
   expect(result.structuredContent).toMatchObject({
+    currentTime: 80000,
     serviceDateMs: 0,
     status: {
       activeTripId: '1_b',
@@ -289,7 +292,8 @@ it('attributes cancellation and the last location to the active trip only', asyn
       scheduleDeviation: 0,
     },
   });
-  const text = contentText(result.content);
+  const text = contentText(result.content).replaceAll('1970 at ', '1970, ');
+  expect(text).toContain('**Current time:** Jan 1, 1970, 00:01 UTC (80000)');
   expect(text).toContain('Vehicle status describes active trip 1_b');
   expect(text).toContain('CANCELED');
   expect(text).toContain('45678');
@@ -321,6 +325,7 @@ it('uses only vehicle status and location time, and the date of an identified ac
   });
   const result = await runToolContract(getVehicles, { agencyId: '1', limit: 100, offset: 0 });
   expect(result.structuredContent).toMatchObject({
+    currentTime: 80000,
     vehicles: [
       {
         tripId: '1_b',
@@ -332,9 +337,124 @@ it('uses only vehicle status and location time, and the date of an identified ac
       { tripId: 'fallback', status: 'CANCELED', serviceDateMs: null, lastLocationUpdateTime: null },
     ],
   });
-  const text = contentText(result.content);
+  const text = contentText(result.content).replaceAll('1970 at ', '1970, ');
   expect(text).toContain('UNFAMILIAR');
+  expect(text).toContain('**Current time:** Jan 1, 1970, 00:01 UTC (80000)');
+  expect(text).toContain('**Last update:** Jan 1, 1970, 00:00 UTC (789)');
+  expect(text).toContain('**Last location update:** Jan 1, 1970, 00:00 UTC (456)');
   expect(text).toContain('CANCELED');
   expect(text).toContain('456');
   expect(text).not.toContain('999');
 });
+
+const withNotice = z.object({ notice: z.string() });
+
+it.each([
+  [[], true],
+  [[{ id: '2' }], true],
+  [[{ id: '1' }], false],
+] as const)(
+  'checks the requested agency reference in an empty snapshot with %j',
+  async (agencies, unknown) => {
+    upstream.mockResolvedValueOnce({ data: { list: [], references: { ...references, agencies } } });
+    const result = await runToolContract(getVehicles, { agencyId: '1' });
+    expect(result.structuredContent).toMatchObject({ currentTime: null, vehicles: [] });
+    for (const text of [
+      contentText(result.content),
+      withNotice.parse(result.structuredContent).notice,
+    ]) {
+      expect(text.includes('onebusaway_list_agencies')).toBe(unknown);
+      expect(text).toContain('No vehicles with coordinates');
+      expect(text).not.toMatch(/active vehicles/i);
+    }
+  },
+);
+
+const coach = { location: { lat: 0, lon: 0 }, lastUpdateTime: 456 };
+const snapshot = {
+  currentTime: 80000,
+  data: {
+    references: {
+      ...references,
+      trips: [
+        { id: 'a', routeId: '40_1' },
+        { id: 'b', routeId: '40_2' },
+      ],
+    },
+    limitExceeded: true,
+    list: [
+      { ...coach, vehicleId: '1_8253' },
+      { ...coach, vehicleId: '1_2', tripId: 'a', tripStatus: { activeTripId: 'missing' } },
+      { ...coach, vehicleId: '1_1', tripId: 'a' },
+      { vehicleId: '1_3', tripId: 'a' },
+      { vehicleId: '1_4', tripId: 'b' },
+    ],
+  },
+};
+
+it.each([
+  [{ routeId: '1' }, 'onebusaway_list_routes_for_agency'],
+  [{ routeId: '40_2' }, 'without coordinates'],
+  [{ routeId: '40_2', vehicleId: '1_1' }, 'excluded'],
+  [{ vehicleId: '1_8253', onTripOnly: true }, 'excluded'],
+  [{ vehicleId: '1_2', routeId: '40_1' }, 'excluded'],
+  [{ vehicleId: '1_3', routeId: '40_1', onTripOnly: true }, 'without coordinates'],
+  [{ vehicleId: '1_0' }, 'agency prefix'],
+] as const)(
+  'explains empty vehicle selections %j without losing snapshot evidence',
+  async (filters, hint) => {
+    upstream.mockResolvedValueOnce(snapshot);
+    const result = await runToolContract(getVehicles, { agencyId: '1', ...filters });
+    expect(result.structuredContent).toMatchObject({
+      ...filters,
+      total: 0,
+      omittedWithoutPosition: 2,
+      limitExceeded: true,
+    });
+    for (const text of [
+      contentText(result.content),
+      withNotice.parse(result.structuredContent).notice,
+    ]) {
+      expect(text).toContain(hint);
+      expect(text).toContain('truncated upstream');
+      expect(text).not.toMatch(/exhausted|onebusaway_list_agencies/);
+      if (hint !== 'onebusaway_list_routes_for_agency')
+        expect(text).not.toContain('onebusaway_list_routes_for_agency');
+    }
+    expect(upstream).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  [{ vehicleId: '1_8253' }, '1_8253', null, 1],
+  [{ onTripOnly: true }, '1_1', 'a', 2],
+  [{ onTripOnly: true, offset: 1 }, '1_2', 'missing', 2],
+  [{ routeId: '40_1', vehicleId: '1_1', onTripOnly: true }, '1_1', 'a', 1],
+] as const)(
+  'combines %j before paging and keeps unreferenced trip IDs',
+  async (filters, vehicleId, tripId, total) => {
+    upstream.mockResolvedValueOnce(snapshot);
+    const result = await runToolContract(getVehicles, { agencyId: '1', ...filters, limit: 1 });
+    expect(result.structuredContent).toMatchObject({
+      vehicles: [{ vehicleId, tripId }],
+      total,
+      omittedWithoutPosition: 2,
+    });
+    const text = contentText(result.content);
+    expect(text).toContain(`## Vehicle ${vehicleId}`);
+    expect(text).toContain(`**Trip ID:** ${tripId ?? 'none'}`);
+    if ('routeId' in filters) {
+      expect(result.structuredContent).toMatchObject({
+        ...filters,
+        omittedWithoutPositionOnRoute: 1,
+      });
+      expect(text).toContain('**Omitted without position (route):** 1');
+      expect(text).toContain('**onTripOnly:** true');
+      expect(text).toContain('**vehicleId:** `1_1`');
+    }
+    if (total === 2 && !('offset' in filters))
+      expect(result.structuredContent).toMatchObject({ nextOffset: 1 });
+    else expect(result.structuredContent).not.toHaveProperty('nextOffset');
+    expect(upstream).toHaveBeenCalledTimes(1);
+  },
+);

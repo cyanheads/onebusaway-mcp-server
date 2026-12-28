@@ -12,6 +12,7 @@ export const readCaps = {
   nearbyStops: 250,
   nearbyRoutes: 50,
   agencyRoutes: 4000,
+  alerts: 500,
   vehicles: 2500,
   radius: 1600,
   minutesBefore: 60,

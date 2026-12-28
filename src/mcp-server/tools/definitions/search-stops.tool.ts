@@ -24,7 +24,7 @@ export const searchStops = tool('onebusaway_search_stops', {
     'Search for stops by name on instances that support name search. Returns matching stops with IDs and coordinates. For a stop code, use onebusaway_find_stops with nearby coordinates and the code as query.',
   annotations: { readOnlyHint: true },
   input: z.object({
-    query: z.string().min(1).describe('Stop name fragment (e.g. "University Way").'),
+    query: z.string().min(1).describe('Nonblank stop name fragment (e.g. "University Way").'),
     offset: z
       .number()
       .int()
@@ -78,6 +78,12 @@ export const searchStops = tool('onebusaway_search_stops', {
 
   errors: [
     {
+      reason: 'blank_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The query contains only whitespace.',
+      recovery: 'Enter a stop name or fragment such as "University Way" in query.',
+    },
+    {
       reason: 'invalid_search_prefix',
       code: JsonRpcErrorCode.ValidationError,
       when: `The offset plus applied maxCount exceeds OneBusAway’s ${maxSearchPrefix} limit.`,
@@ -108,6 +114,7 @@ export const searchStops = tool('onebusaway_search_stops', {
   enrichmentTrailer: noticeTrailer,
 
   async handler(input, ctx) {
+    if (!input.query.trim()) throw ctx.fail('blank_query');
     const notices: string[] = [];
     const maxCount = applyReadLimit('maxCount', input.maxCount, readCaps.stops, ctx, notices);
     if (input.offset + maxCount > maxSearchPrefix) throw ctx.fail('invalid_search_prefix');
