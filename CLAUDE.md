@@ -3,9 +3,9 @@
 **Server:** onebusaway-mcp-server
 **Version:** 0.6.0
 **Package:** [@cyanheads/onebusaway-mcp-server](https://www.npmjs.com/package/@cyanheads/onebusaway-mcp-server)
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -246,17 +246,22 @@ src/
     server-config.ts                    # OneBusAway instance, rate budget, and read limit configuration
   services/
     onebusaway/
+      alert-feed.ts                     # GTFS Realtime export transport
+      decode-alert-feed.ts              # Feed selectors, IDs and time windows
       identifier.ts                     # Raw upstream path ID validation and encoding
       invalid-upstream-request.ts       # Safe validation details for upstream 400 responses
       onebusaway-service.ts             # OneBusAway service — wraps onebusaway-sdk, paces upstream calls, error classification
       route-schedule.ts                 # Join timetable references and order trips within each direction
+      route-stops.ts                    # Resolve grouped and ungrouped stops
+      timetable-response.ts             # Distinguish timetable coverage and trip misses
       types.ts                          # Domain types (Stop, Route, Arrival, Vehicle, etc.)
   mcp-server/
     tools/
       arrivals-shared.ts                # Arrivals input schema, arrival shape + renderer (get_arrivals, get_stop_context)
       alert-shared.ts                   # Full alert shape + renderer (get_alert, get_stop_context)
       format-helpers.ts                 # content[] rendering helpers (exact numbers, explicit "none")
-      page-by-id.ts                     # ID-ordered paging of agency routes and vehicles
+      fold-route-name.ts                # Comparison form for agency route queries
+      page-by-id.ts                     # ID-ordered paging of routes, vehicles and alerts
       read-limits.ts                    # Read caps, strict schemas, and clamp reporting
       schedule-selection.ts             # Shared timetable selectors and counts
       stop-shared.ts                    # Stop schemas and rendering
@@ -272,6 +277,7 @@ src/
       list-routes-for-agency.tool.ts    # onebusaway_list_routes_for_agency
       get-arrivals.tool.ts              # onebusaway_get_arrivals
       get-stop-context.tool.ts          # onebusaway_get_stop_context
+      list-alerts.tool.ts               # onebusaway_list_alerts
       get-alert.tool.ts                 # onebusaway_get_alert
       get-trip.tool.ts                  # onebusaway_get_trip
       get-block.tool.ts                 # onebusaway_get_block
